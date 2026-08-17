@@ -13,6 +13,7 @@ namespace Firefly.Companion;
 
 internal sealed class CompanionSession : IDisposable
 {
+    private static readonly TimeSpan NaturalSegmentPause = TimeSpan.FromMilliseconds(120);
     private readonly CompanionSettings _settings;
     private readonly ILLMProvider _llmProvider;
     private readonly GptSovitsClient _ttsClient;
@@ -301,6 +302,9 @@ internal sealed class CompanionSession : IDisposable
                     break;
                 continue;
             }
+
+            if (hasCompletedPlayback)
+                await Task.Delay(NaturalSegmentPause, cancellationToken);
 
             int queueDepth = audioQueueCounter.Decrement();
             try

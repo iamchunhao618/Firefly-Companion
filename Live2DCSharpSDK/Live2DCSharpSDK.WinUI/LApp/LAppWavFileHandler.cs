@@ -4,6 +4,7 @@ using System.IO;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Threading;
 using System.Threading.Tasks;
+using Windows.Foundation;
 using Windows.Media.Core;
 using Windows.Media.MediaProperties;
 using Windows.Media.Playback;
@@ -220,20 +221,23 @@ public sealed class LAppWavFileHandler : IDisposable
         };
 
         _player ??= new MediaPlayer();
-        _player.Source = MediaSource.CreateFromMediaStreamSource(source);
-        _player.Play();
+        TaskCompletionSource mediaEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TypedEventHandler<MediaPlayer, object> mediaEndedHandler = (_, _) => mediaEnded.TrySetResult();
+        _player.MediaEnded += mediaEndedHandler;
+        try
+        {
+            _player.Source = MediaSource.CreateFromMediaStreamSource(source);
+            _player.Play();
 
-        await buffer.FirstPcmReady.WaitAsync(cancellationToken);
-        long playbackStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-        await buffer.Completion.WaitAsync(cancellationToken);
-
-        double audioSeconds = buffer.AudioBytes / (double)format.BytesPerSecond;
-        TimeSpan remaining = TimeSpan.FromSeconds(audioSeconds) - System.Diagnostics.Stopwatch.GetElapsedTime(playbackStarted);
-        if (remaining > TimeSpan.Zero)
-            await Task.Delay(remaining, cancellationToken);
-
-        readCancellation.Cancel();
-        return TimeSpan.FromSeconds(audioSeconds);
+            await buffer.FirstPcmReady.WaitAsync(cancellationToken);
+            await mediaEnded.Task.WaitAsync(cancellationToken);
+            return TimeSpan.FromSeconds(buffer.AudioBytes / (double)format.BytesPerSecond);
+        }
+        finally
+        {
+            _player.MediaEnded -= mediaEndedHandler;
+            readCancellation.Cancel();
+        }
     }
 
     /// <summary>停止播放并重置状态</summary>
