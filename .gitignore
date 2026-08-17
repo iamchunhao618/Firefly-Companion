@@ -420,3 +420,17 @@ FodyWeavers.xsd
 *.msix
 *.msm
 *.msp
+
+# Firefly AI Companion local runtime and generated artifacts
+.runtime/
+.env
+artifacts/benchmarks/*.wav
+artifacts/benchmarks/*.pcm
+artifacts/benchmarks/*.jsonl
+data/
+logs/
+
+# Model weights must stay outside version control
+*.ckpt
+*.pth
+*.safetensors
