@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Firefly.Companion.Memory;
 
@@ -13,12 +15,24 @@ internal sealed class HashEmbeddingProvider : IMemoryEmbeddingProvider
 {
     public const int DefaultDimensions = 256;
 
-    public string ModelName => "local-hash-zh-v1";
-    public int Dimensions => DefaultDimensions;
+    public string PreferredModelName => "local-hash-zh-v1";
 
-    public float[] CreateEmbedding(string text)
+    public Task<IReadOnlyList<MemoryEmbedding>> CreateEmbeddingsAsync(
+        IReadOnlyList<string> texts,
+        CancellationToken cancellationToken)
     {
-        float[] vector = new float[Dimensions];
+        List<MemoryEmbedding> result = new(texts.Count);
+        foreach (string text in texts)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            result.Add(new MemoryEmbedding(CreateEmbedding(text), PreferredModelName));
+        }
+        return Task.FromResult<IReadOnlyList<MemoryEmbedding>>(result);
+    }
+
+    private static float[] CreateEmbedding(string text)
+    {
+        float[] vector = new float[DefaultDimensions];
         if (string.IsNullOrWhiteSpace(text))
             return vector;
 

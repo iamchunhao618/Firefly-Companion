@@ -14,13 +14,15 @@ namespace Firefly.Companion.Memory;
 /// remains outside this store, so reopening the app creates a fresh session
 /// while durable memories can still be retrieved as references.
 /// </summary>
-internal sealed class LongTermMemoryStore
+internal sealed class LongTermMemoryStore : IDisposable
 {
     private readonly string _connectionString;
     private readonly IMemoryEmbeddingProvider _embeddingProvider;
     private readonly MemoryDiagnosticsLogger? _diagnostics;
     private readonly Guid _sessionId = Guid.CreateVersion7();
     private readonly SemaphoreSlim _initializationLock = new(1, 1);
+    private readonly CancellationTokenSource _migrationCancellation = new();
+    private int _embeddingMigrationScheduled;
     private bool _initialized;
 
     public LongTermMemoryStore(
@@ -74,7 +76,8 @@ internal sealed class LongTermMemoryStore
     {
         await EnsureInitializedAsync(cancellationToken);
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        float[] embedding = _embeddingProvider.CreateEmbedding(candidate.Content);
+        MemoryEmbedding embedding = (await _embeddingProvider.CreateEmbeddingsAsync(
+            [candidate.Content], cancellationToken))[0];
         await using SqliteConnection connection = await OpenConnectionAsync(cancellationToken);
         await using SqliteCommand command = connection.CreateCommand();
         command.CommandText = """
@@ -89,8 +92,8 @@ internal sealed class LongTermMemoryStore
         command.Parameters.AddWithValue("$emotion", candidate.Emotion);
         command.Parameters.AddWithValue("$tags", System.Text.Json.JsonSerializer.Serialize(candidate.Tags));
         command.Parameters.AddWithValue("$sourceMessageId", sourceMessageId.ToString("N"));
-        command.Parameters.Add("$embedding", SqliteType.Blob).Value = SerializeEmbedding(embedding);
-        command.Parameters.AddWithValue("$embeddingModel", _embeddingProvider.ModelName);
+        command.Parameters.Add("$embedding", SqliteType.Blob).Value = SerializeEmbedding(embedding.Vector);
+        command.Parameters.AddWithValue("$embeddingModel", embedding.ModelName);
         command.Parameters.AddWithValue("$createdAt", FormatDate(now));
         command.Parameters.AddWithValue("$lastAccessedAt", FormatDate(now));
         await command.ExecuteNonQueryAsync(cancellationToken);
@@ -104,7 +107,8 @@ internal sealed class LongTermMemoryStore
         await EnsureInitializedAsync(cancellationToken);
         DateTimeOffset now = DateTimeOffset.UtcNow;
         string content = $"用户 {MemoryCanonicalizer.DisplayPredicate(candidate.Predicate)} {candidate.Object}";
-        float[] embedding = _embeddingProvider.CreateEmbedding(content);
+        MemoryEmbedding embedding = (await _embeddingProvider.CreateEmbeddingsAsync(
+            [content], cancellationToken))[0];
         await using SqliteConnection connection = await OpenConnectionAsync(cancellationToken);
         using SqliteTransaction transaction = connection.BeginTransaction();
 
@@ -144,7 +148,7 @@ internal sealed class LongTermMemoryStore
                 activeVersion,
                 cancellationToken);
             transaction.Commit();
-            RecordConflict(candidate, sourceMessageId, "duplicate_refreshed", activeId, null, activeVersion);
+            RecordConflict(candidate, sourceMessageId, "duplicate_refreshed", activeId, null, activeVersion, embedding.ModelName);
             return;
         }
 
@@ -218,7 +222,8 @@ internal sealed class LongTermMemoryStore
             activeId is null ? "inserted" : "superseded_previous_value",
             newId,
             activeId,
-            nextVersion);
+            nextVersion,
+            embedding.ModelName);
     }
 
     public async Task<IReadOnlyList<string>> GetActiveSemanticBackgroundAsync(
@@ -251,22 +256,46 @@ internal sealed class LongTermMemoryStore
             return MemoryRetrievalResult.Empty;
 
         await EnsureInitializedAsync(cancellationToken);
-        float[] queryEmbedding = _embeddingProvider.CreateEmbedding(query);
+        MemoryEmbedding queryEmbedding = (await _embeddingProvider.CreateEmbeddingsAsync(
+            [query], cancellationToken))[0];
         List<StoredMemory> candidates = [];
         await using (SqliteConnection connection = await OpenConnectionAsync(cancellationToken))
         {
-            candidates.AddRange(await ReadEpisodicAsync(connection, cancellationToken));
-            candidates.AddRange(await ReadSemanticAsync(connection, cancellationToken));
+            candidates.AddRange(await ReadEpisodicAsync(connection, queryEmbedding, cancellationToken));
+            candidates.AddRange(await ReadSemanticAsync(connection, queryEmbedding, cancellationToken));
         }
 
         DateTimeOffset now = DateTimeOffset.UtcNow;
         List<RankedMemory> ranked = candidates
-            .Select(memory => Rank(memory, queryEmbedding, now))
-            .Where(result => result.Similarity >= 0.025)
+            .Select(memory => Rank(memory, query, queryEmbedding.Vector, now))
+            .Where(result => IsRelevant(result, queryEmbedding.ModelName))
             .OrderByDescending(result => result.Score)
             .ThenByDescending(result => result.Memory.CreatedAt)
             .Take(limit)
             .ToList();
+
+        if (!queryEmbedding.UsedFallback && candidates.Any(memory => memory.Embedding is null))
+            ScheduleEmbeddingMigration(queryEmbedding.ModelName);
+
+        _diagnostics?.Record("retrieval_ranked", null, new Dictionary<string, object?>
+        {
+            ["query"] = query,
+            ["embedding_model"] = queryEmbedding.ModelName,
+            ["embedding_fallback"] = queryEmbedding.UsedFallback,
+            ["embedding_fallback_reason"] = queryEmbedding.FallbackReason,
+            ["candidate_count"] = candidates.Count,
+            ["returned_count"] = ranked.Count,
+            ["top_results"] = ranked.Select(result => new
+            {
+                result.Memory.Kind,
+                result.Memory.Content,
+                semantic = Math.Round(result.Similarity, 4),
+                lexical = Math.Round(result.Lexical, 4),
+                entity = Math.Round(result.EntityMatch, 4),
+                importance = Math.Round(result.Memory.Importance, 4),
+                score = Math.Round(result.Score, 4)
+            }).ToList()
+        });
 
         if (ranked.Count == 0)
             return MemoryRetrievalResult.Empty;
@@ -278,7 +307,8 @@ internal sealed class LongTermMemoryStore
             result.Score,
             result.Memory.Importance,
             result.Memory.SourceMessageId,
-            result.Memory.CreatedAt)).ToList());
+            result.Memory.CreatedAt,
+            result.Reason)).ToList());
     }
 
     private async Task EnsureInitializedAsync(CancellationToken cancellationToken)
@@ -399,7 +429,7 @@ internal sealed class LongTermMemoryStore
         string id,
         SemanticMemoryCandidate candidate,
         Guid sourceMessageId,
-        float[] embedding,
+        MemoryEmbedding embedding,
         DateTimeOffset now,
         int version,
         CancellationToken cancellationToken)
@@ -433,7 +463,7 @@ internal sealed class LongTermMemoryStore
         string id,
         SemanticMemoryCandidate candidate,
         Guid sourceMessageId,
-        float[] embedding,
+        MemoryEmbedding embedding,
         DateTimeOffset now,
         int version)
     {
@@ -446,8 +476,8 @@ internal sealed class LongTermMemoryStore
         command.Parameters.AddWithValue("$confidence", candidate.Confidence);
         command.Parameters.AddWithValue("$importance", candidate.Importance);
         command.Parameters.AddWithValue("$sourceMessageId", sourceMessageId.ToString("N"));
-        command.Parameters.Add("$embedding", SqliteType.Blob).Value = SerializeEmbedding(embedding);
-        command.Parameters.AddWithValue("$embeddingModel", _embeddingProvider.ModelName);
+        command.Parameters.Add("$embedding", SqliteType.Blob).Value = SerializeEmbedding(embedding.Vector);
+        command.Parameters.AddWithValue("$embeddingModel", embedding.ModelName);
         command.Parameters.AddWithValue("$createdAt", FormatDate(now));
         command.Parameters.AddWithValue("$updatedAt", FormatDate(now));
         command.Parameters.AddWithValue("$lastAccessedAt", FormatDate(now));
@@ -459,7 +489,8 @@ internal sealed class LongTermMemoryStore
         string action,
         string activeId,
         string? supersededId,
-        int version)
+        int version,
+        string embeddingModel)
     {
         _diagnostics?.Record("semantic_upsert", sourceMessageId, new Dictionary<string, object?>
         {
@@ -470,11 +501,14 @@ internal sealed class LongTermMemoryStore
             ["active_id"] = activeId,
             ["superseded_id"] = supersededId,
             ["version"] = version,
-            ["embedding_model"] = _embeddingProvider.ModelName
+            ["embedding_model"] = embeddingModel
         });
     }
 
-    private async Task<List<StoredMemory>> ReadEpisodicAsync(SqliteConnection connection, CancellationToken cancellationToken)
+    private async Task<List<StoredMemory>> ReadEpisodicAsync(
+        SqliteConnection connection,
+        MemoryEmbedding queryEmbedding,
+        CancellationToken cancellationToken)
     {
         await using SqliteCommand command = connection.CreateCommand();
         command.CommandText = """
@@ -485,9 +519,12 @@ internal sealed class LongTermMemoryStore
         List<StoredMemory> result = [];
         while (await reader.ReadAsync(cancellationToken))
         {
-            float[]? embedding = ReadCompatibleEmbedding(reader.GetFieldValue<byte[]>(4), reader.GetString(5));
-            if (embedding is null)
-                continue;
+            string embeddingModel = reader.GetString(5);
+            float[]? embedding = ReadCompatibleEmbedding(
+                reader.GetFieldValue<byte[]>(4),
+                embeddingModel,
+                queryEmbedding.ModelName,
+                queryEmbedding.Vector.Length);
             result.Add(new(
                 reader.GetString(0),
                 "episodic",
@@ -495,12 +532,17 @@ internal sealed class LongTermMemoryStore
                 reader.GetDouble(2),
                 Guid.ParseExact(reader.GetString(3), "N"),
                 embedding,
+                embeddingModel,
+                null,
                 ParseDate(reader.GetString(6))));
         }
         return result;
     }
 
-    private async Task<List<StoredMemory>> ReadSemanticAsync(SqliteConnection connection, CancellationToken cancellationToken)
+    private async Task<List<StoredMemory>> ReadSemanticAsync(
+        SqliteConnection connection,
+        MemoryEmbedding queryEmbedding,
+        CancellationToken cancellationToken)
     {
         await using SqliteCommand command = connection.CreateCommand();
         command.CommandText = """
@@ -512,9 +554,12 @@ internal sealed class LongTermMemoryStore
         List<StoredMemory> result = [];
         while (await reader.ReadAsync(cancellationToken))
         {
-            float[]? embedding = ReadCompatibleEmbedding(reader.GetFieldValue<byte[]>(7), reader.GetString(8));
-            if (embedding is null)
-                continue;
+            string embeddingModel = reader.GetString(8);
+            float[]? embedding = ReadCompatibleEmbedding(
+                reader.GetFieldValue<byte[]>(7),
+                embeddingModel,
+                queryEmbedding.ModelName,
+                queryEmbedding.Vector.Length);
             string content = $"用户 {MemoryCanonicalizer.DisplayPredicate(reader.GetString(2))} {reader.GetString(3)}";
             double combinedImportance = (reader.GetDouble(4) + reader.GetDouble(5)) / 2;
             result.Add(new(
@@ -524,6 +569,8 @@ internal sealed class LongTermMemoryStore
                 combinedImportance,
                 Guid.ParseExact(reader.GetString(6), "N"),
                 embedding,
+                embeddingModel,
+                reader.GetString(2),
                 ParseDate(reader.GetString(9))));
         }
         return result;
@@ -558,12 +605,31 @@ internal sealed class LongTermMemoryStore
         }
     }
 
-    private RankedMemory Rank(StoredMemory memory, float[] queryEmbedding, DateTimeOffset now)
+    private RankedMemory Rank(StoredMemory memory, string query, float[] queryEmbedding, DateTimeOffset now)
     {
-        double similarity = Math.Max(0, CosineSimilarity(queryEmbedding, memory.Embedding));
+        double similarity = memory.Embedding is null
+            ? 0
+            : Math.Max(0, CosineSimilarity(queryEmbedding, memory.Embedding));
+        double lexical = LexicalSimilarity(query, memory.Content);
+        double entityMatch = MemoryCanonicalizer.QuerySlotMatch(query, memory.Predicate);
         double recency = Math.Exp(-Math.Max(0, (now - memory.CreatedAt).TotalDays) / 45);
-        double score = (0.68 * similarity) + (0.20 * memory.Importance) + (0.12 * recency);
-        return new(memory, similarity, score);
+        double score = (0.48 * similarity) +
+                       (0.24 * lexical) +
+                       (0.13 * entityMatch) +
+                       (0.10 * memory.Importance) +
+                       (0.05 * recency);
+        string reason = $"semantic={similarity:F3}; lexical={lexical:F3}; entity={entityMatch:F3}; importance={memory.Importance:F3}; recency={recency:F3}";
+        return new(memory, similarity, lexical, entityMatch, score, reason);
+    }
+
+    private static bool IsRelevant(RankedMemory result, string embeddingModel)
+    {
+        double semanticThreshold = embeddingModel.StartsWith("local-hash-", StringComparison.Ordinal)
+            ? 0.20
+            : 0.18;
+        return result.Similarity >= semanticThreshold ||
+               result.Lexical >= 0.10 ||
+               result.EntityMatch >= 0.5;
     }
 
     private async Task<SqliteConnection> OpenConnectionAsync(CancellationToken cancellationToken)
@@ -573,12 +639,100 @@ internal sealed class LongTermMemoryStore
         return connection;
     }
 
-    private float[]? ReadCompatibleEmbedding(byte[] bytes, string model)
+    private void ScheduleEmbeddingMigration(string targetModel)
     {
-        if (!string.Equals(model, _embeddingProvider.ModelName, StringComparison.Ordinal) ||
-            bytes.Length != _embeddingProvider.Dimensions * sizeof(float))
+        if (Interlocked.Exchange(ref _embeddingMigrationScheduled, 1) != 0)
+            return;
+        _diagnostics?.Record("embedding_migration_scheduled", null, new Dictionary<string, object?>
+        {
+            ["target_model"] = targetModel,
+            ["batch_limit"] = 64
+        });
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await ReembedIncompatibleAsync(targetModel, 64, _migrationCancellation.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                // Application shutdown cancelled background migration.
+            }
+            catch (Exception ex)
+            {
+                _diagnostics?.Record("embedding_migration_failed", null, new Dictionary<string, object?>
+                {
+                    ["target_model"] = targetModel,
+                    ["reason"] = ex.Message
+                });
+            }
+        });
+    }
+
+    private async Task ReembedIncompatibleAsync(
+        string targetModel,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        List<MigrationRow> rows = [];
+        await using (SqliteConnection connection = await OpenConnectionAsync(cancellationToken))
+        await using (SqliteCommand command = connection.CreateCommand())
+        {
+            command.CommandText = """
+                SELECT 'episodic', id, content
+                FROM episodic_memories
+                WHERE embedding_model <> $targetModel
+                UNION ALL
+                SELECT 'semantic', id, '用户 ' || predicate || ' ' || object
+                FROM semantic_memories
+                WHERE embedding_model <> $targetModel
+                LIMIT $limit;
+                """;
+            command.Parameters.AddWithValue("$targetModel", targetModel);
+            command.Parameters.AddWithValue("$limit", limit);
+            await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+                rows.Add(new MigrationRow(reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+        }
+        if (rows.Count == 0)
+            return;
+
+        IReadOnlyList<MemoryEmbedding> embeddings = await _embeddingProvider.CreateEmbeddingsAsync(
+            rows.Select(row => row.Content).ToList(),
+            cancellationToken);
+        int updated = 0;
+        await using SqliteConnection updateConnection = await OpenConnectionAsync(cancellationToken);
+        for (int index = 0; index < rows.Count && index < embeddings.Count; index++)
+        {
+            MemoryEmbedding embedding = embeddings[index];
+            if (!string.Equals(embedding.ModelName, targetModel, StringComparison.Ordinal))
+                continue;
+            string table = rows[index].Kind == "semantic" ? "semantic_memories" : "episodic_memories";
+            await using SqliteCommand update = updateConnection.CreateCommand();
+            update.CommandText = $"UPDATE {table} SET embedding = $embedding, embedding_model = $model WHERE id = $id;";
+            update.Parameters.Add("$embedding", SqliteType.Blob).Value = SerializeEmbedding(embedding.Vector);
+            update.Parameters.AddWithValue("$model", embedding.ModelName);
+            update.Parameters.AddWithValue("$id", rows[index].Id);
+            updated += await update.ExecuteNonQueryAsync(cancellationToken);
+        }
+        _diagnostics?.Record("embedding_migration_complete", null, new Dictionary<string, object?>
+        {
+            ["target_model"] = targetModel,
+            ["candidate_count"] = rows.Count,
+            ["updated_count"] = updated
+        });
+    }
+
+    private static float[]? ReadCompatibleEmbedding(
+        byte[] bytes,
+        string model,
+        string expectedModel,
+        int expectedDimensions)
+    {
+        if (!string.Equals(model, expectedModel, StringComparison.Ordinal) ||
+            bytes.Length != expectedDimensions * sizeof(float))
             return null;
-        float[] result = new float[_embeddingProvider.Dimensions];
+        float[] result = new float[expectedDimensions];
         Buffer.BlockCopy(bytes, 0, result, 0, bytes.Length);
         return result;
     }
@@ -608,8 +762,47 @@ internal sealed class LongTermMemoryStore
         return dot / Math.Sqrt(leftMagnitude * rightMagnitude);
     }
 
+    private static double LexicalSimilarity(string left, string right)
+    {
+        HashSet<string> leftFeatures = LexicalFeatures(left);
+        HashSet<string> rightFeatures = LexicalFeatures(right);
+        if (leftFeatures.Count == 0 || rightFeatures.Count == 0)
+            return 0;
+        int intersection = leftFeatures.Count(rightFeatures.Contains);
+        return intersection / Math.Sqrt(leftFeatures.Count * rightFeatures.Count);
+    }
+
+    private static HashSet<string> LexicalFeatures(string text)
+    {
+        const string stopCharacters = "我你她他它的了吗呢什么请还记得平时最近用户";
+        string normalized = new(text
+            .ToLowerInvariant()
+            .Where(character => char.IsLetterOrDigit(character))
+            .Where(character => !stopCharacters.Contains(character))
+            .ToArray());
+        HashSet<string> features = new(StringComparer.Ordinal);
+        for (int index = 0; index < normalized.Length; index++)
+        {
+            features.Add(normalized[index].ToString());
+            if (index + 1 < normalized.Length)
+                features.Add(normalized.Substring(index, 2));
+        }
+        return features;
+    }
+
     private static string FormatDate(DateTimeOffset value) => value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
     private static DateTimeOffset ParseDate(string value) => DateTimeOffset.Parse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+
+    public void Dispose()
+    {
+        _migrationCancellation.Cancel();
+        _migrationCancellation.Dispose();
+        _initializationLock.Dispose();
+        if (_embeddingProvider is IDisposable disposable)
+            disposable.Dispose();
+    }
+
+    private sealed record MigrationRow(string Kind, string Id, string Content);
 
     private sealed record StoredMemory(
         string Id,
@@ -617,8 +810,16 @@ internal sealed class LongTermMemoryStore
         string Content,
         double Importance,
         Guid SourceMessageId,
-        float[] Embedding,
+        float[]? Embedding,
+        string EmbeddingModel,
+        string? Predicate,
         DateTimeOffset CreatedAt);
 
-    private sealed record RankedMemory(StoredMemory Memory, double Similarity, double Score);
+    private sealed record RankedMemory(
+        StoredMemory Memory,
+        double Similarity,
+        double Lexical,
+        double EntityMatch,
+        double Score,
+        string Reason);
 }

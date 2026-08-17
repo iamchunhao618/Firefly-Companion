@@ -1,5 +1,7 @@
 using Firefly.Companion.Memory;
+using Firefly.Companion.LLM;
 using Microsoft.Data.Sqlite;
+using System.Runtime.CompilerServices;
 
 string root = Path.Combine(Path.GetTempPath(), "FireflyMemoryPhase45", Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
@@ -55,10 +57,25 @@ await using (SqliteConnection connection = new($"Data Source={databasePath}"))
     Assert(reader.GetInt32(2) <= 2, "Reasserting the same value must not create duplicate rows.");
 }
 
+MemoryRetrievalResult drinkRecall = await store.RetrieveAsync("你记得我平时喜欢喝什么吗？", 4, CancellationToken.None);
+Assert(drinkRecall.Memories.Count > 0 && drinkRecall.Memories[0].Content.Contains("美式咖啡", StringComparison.Ordinal),
+    "Hybrid retrieval should rank the active drink preference first.");
+Assert(drinkRecall.Memories.All(memory => !memory.Content.Contains("拿铁", StringComparison.Ordinal)),
+    "Superseded preference values must not be retrieved.");
+Assert(drinkRecall.Memories[0].RetrievalReason.Contains("semantic=", StringComparison.Ordinal),
+    "Retrieval should expose its ranking reason for diagnostics.");
+
+MemoryRetrievalResult unrelated = await store.RetrieveAsync("明天的天气和气温如何？", 4, CancellationToken.None);
+Assert(unrelated.Memories.Count == 0, "An unrelated query should not receive a low-relevance memory.");
+
 MemoryWriter defensiveWriter = new(store, 1, new UnsafeQuestionExtractor());
 MemoryWriteResult rejected = await WriteAsync(defensiveWriter, store, "你喜欢喝什么？");
 Assert(rejected.SemanticWrites == 0 && rejected.RejectedCandidates == 1,
     "Code validation must reject question-like candidates even if an extractor emits one.");
+
+await VerifyEmbeddingFallbackAsync(root);
+await VerifyEmbeddingMigrationAsync(root);
+await VerifyLlmExtractionRoutingAsync(root);
 
 Console.WriteLine("memory phase 4.5 extraction/conflict: question rejection, explicit facts, multi-fact, and versioning passed");
 Console.WriteLine($"test database: {databasePath}");
@@ -76,6 +93,77 @@ static void Assert(bool condition, string message)
         throw new InvalidOperationException(message);
 }
 
+static async Task VerifyEmbeddingFallbackAsync(string root)
+{
+    string path = Path.Combine(root, "fallback.sqlite3");
+    using LongTermMemoryStore fallbackStore = new(
+        path,
+        new FallbackMemoryEmbeddingProvider(new ThrowingEmbeddingProvider(), new HashEmbeddingProvider()));
+    MemoryWriter fallbackWriter = new(fallbackStore, 1);
+    MemoryWriteResult write = await WriteAsync(fallbackWriter, fallbackStore, "我喜欢喝美式咖啡。");
+    Assert(write.SemanticWrites == 1, "Embedding failure must not prevent a durable memory write.");
+    MemoryRetrievalResult recall = await fallbackStore.RetrieveAsync("我喜欢喝什么？", 3, CancellationToken.None);
+    Assert(recall.Memories.Any(memory => memory.Content.Contains("美式咖啡", StringComparison.Ordinal)),
+        "Hash fallback plus hybrid retrieval must remain usable.");
+}
+
+static async Task VerifyEmbeddingMigrationAsync(string root)
+{
+    string path = Path.Combine(root, "migration.sqlite3");
+    using (LongTermMemoryStore hashStore = new(path))
+    {
+        MemoryWriter writer = new(hashStore, 1);
+        await WriteAsync(writer, hashStore, "我最近正在做一个机械键盘项目。");
+    }
+
+    using LongTermMemoryStore semanticStore = new(path, new DeterministicSemanticEmbeddingProvider());
+    MemoryRetrievalResult firstRead = await semanticStore.RetrieveAsync("我最近在做什么项目？", 3, CancellationToken.None);
+    Assert(firstRead.Memories.Any(memory => memory.Content.Contains("机械键盘", StringComparison.Ordinal)),
+        "Lexical/entity ranking must bridge an embedding model migration immediately.");
+
+    string? model = null;
+    for (int attempt = 0; attempt < 20 && model != "semantic-test-v1"; attempt++)
+    {
+        await Task.Delay(50);
+        await using SqliteConnection connection = new($"Data Source={path}");
+        await connection.OpenAsync();
+        await using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = "SELECT embedding_model FROM semantic_memories WHERE status = 'active' LIMIT 1;";
+        model = (string?)await command.ExecuteScalarAsync();
+    }
+    Assert(model == "semantic-test-v1", "Incompatible stored vectors should be re-embedded in the background.");
+}
+
+static async Task VerifyLlmExtractionRoutingAsync(string root)
+{
+    string path = Path.Combine(root, "llm-extraction.sqlite3");
+    using LongTermMemoryStore llmStore = new(path);
+    const string validJson = """
+        {"schema_version":2,"episodic":[],"semantic":[{"subject":"user","predicate":"preferred_software","object":"VS Code","confidence":0.96,"importance":0.8,"normalized_key":"user|preferred_software","status":"active"}]}
+        """;
+    MemoryWriter fastWriter = new(
+        llmStore,
+        1,
+        new LlmMemoryExtractionProvider(
+            new FixedLlmProvider(validJson),
+            "fast-test-model",
+            new RuleBasedMemoryExtractionProvider()));
+    MemoryWriteResult fast = await WriteAsync(fastWriter, llmStore, "我喜欢用 VS Code。");
+    Assert(fast.SemanticWrites == 1 && fast.ExtractionProvider == "fast_llm" && fast.ExtractionModel == "fast-test-model",
+        "Valid strict JSON should use the configured fast extraction model.");
+
+    MemoryWriter fallbackWriter = new(
+        llmStore,
+        1,
+        new LlmMemoryExtractionProvider(
+            new FixedLlmProvider("not-json"),
+            "fast-test-model",
+            new RuleBasedMemoryExtractionProvider()));
+    MemoryWriteResult fallback = await WriteAsync(fallbackWriter, llmStore, "我喜欢喝乌龙茶。");
+    Assert(fallback.SemanticWrites == 1 && fallback.ExtractionProvider == "local_rule_fallback",
+        "Malformed model output must fall back to deterministic extraction.");
+}
+
 sealed class UnsafeQuestionExtractor : IMemoryExtractionProvider
 {
     public Task<MemoryExtractionResponse> ExtractAsync(
@@ -85,4 +173,52 @@ sealed class UnsafeQuestionExtractor : IMemoryExtractionProvider
             """{"schema_version":2,"episodic":[],"semantic":[{"subject":"user","predicate":"preferred_drink","object":"喝什么","confidence":0.99,"importance":0.9,"normalized_key":"user|preferred_drink","status":"active"}]}""",
             "unsafe_test",
             "unsafe_test"));
+}
+
+sealed class ThrowingEmbeddingProvider : IMemoryEmbeddingProvider
+{
+    public string PreferredModelName => "unavailable-semantic-v1";
+
+    public Task<IReadOnlyList<MemoryEmbedding>> CreateEmbeddingsAsync(
+        IReadOnlyList<string> texts,
+        CancellationToken cancellationToken) =>
+        throw new HttpRequestException("synthetic embedding outage");
+}
+
+sealed class DeterministicSemanticEmbeddingProvider : IMemoryEmbeddingProvider
+{
+    public string PreferredModelName => "semantic-test-v1";
+
+    public Task<IReadOnlyList<MemoryEmbedding>> CreateEmbeddingsAsync(
+        IReadOnlyList<string> texts,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyList<MemoryEmbedding> result = texts
+            .Select(text => new MemoryEmbedding(Vector(text), PreferredModelName))
+            .ToList();
+        return Task.FromResult(result);
+    }
+
+    private static float[] Vector(string text)
+    {
+        float[] vector = new float[8];
+        foreach (char character in text)
+            vector[character % vector.Length] += 1;
+        double magnitude = Math.Sqrt(vector.Sum(value => value * value));
+        for (int index = 0; index < vector.Length; index++)
+            vector[index] = magnitude == 0 ? 0 : (float)(vector[index] / magnitude);
+        return vector;
+    }
+}
+
+sealed class FixedLlmProvider(string response) : ILLMProvider
+{
+    public async IAsyncEnumerable<string> StreamChatAsync(
+        IReadOnlyList<ChatMessage> messages,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        await Task.Yield();
+        yield return response;
+    }
 }

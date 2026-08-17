@@ -112,7 +112,16 @@ internal static class MemoryCanonicalizer
             return 0;
         if ((query.Contains("喝", StringComparison.Ordinal) || query.Contains("饮料", StringComparison.Ordinal)) &&
             predicate is "preferred_drink" or "disliked_drink")
-            return 1;
+        {
+            bool asksDislike = query.Contains("不喜欢", StringComparison.Ordinal) || query.Contains("讨厌", StringComparison.Ordinal);
+            return asksDislike == (predicate == "disliked_drink") ? 1 : 0.2;
+        }
+        if ((query.Contains("吃", StringComparison.Ordinal) || query.Contains("食物", StringComparison.Ordinal)) &&
+            predicate is "preferred_food" or "disliked_food")
+        {
+            bool asksDislike = query.Contains("不喜欢", StringComparison.Ordinal) || query.Contains("讨厌", StringComparison.Ordinal);
+            return asksDislike == (predicate == "disliked_food") ? 1 : 0.2;
+        }
         if ((query.Contains("项目", StringComparison.Ordinal) || query.Contains("在做什么", StringComparison.Ordinal)) &&
             predicate == "current_project")
             return 1;

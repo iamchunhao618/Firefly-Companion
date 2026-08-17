@@ -28,6 +28,8 @@ internal sealed class CompanionSession : IDisposable
     private readonly AvatarDiagnosticsLogger? _avatarDiagnostics;
     private readonly List<ChatMessage> _history = [];
     private readonly SemaphoreSlim _turnLock = new(1, 1);
+    private readonly SemaphoreSlim _memoryConsolidationLock = new(1, 1);
+    private readonly CancellationTokenSource _lifetimeCancellation = new();
     private readonly string _systemPrompt;
 
     public CompanionSession(
@@ -43,8 +45,21 @@ internal sealed class CompanionSession : IDisposable
         _latencyLogger = latencyLogger;
         _avatarDiagnostics = avatarDiagnostics;
         _memoryDiagnostics = new MemoryDiagnosticsLogger(Environment.CurrentDirectory);
+        IMemoryEmbeddingProvider embeddingProvider = new HashEmbeddingProvider();
+        if (settings.IsMemoryEmbeddingConfigured)
+        {
+            embeddingProvider = new FallbackMemoryEmbeddingProvider(
+                new OpenAICompatibleEmbeddingProvider(
+                    settings.MemoryEmbeddingBaseUrl,
+                    settings.MemoryEmbeddingApiKey,
+                    settings.MemoryEmbeddingModel,
+                    TimeSpan.FromSeconds(settings.MemoryEmbeddingTimeoutSeconds)),
+                embeddingProvider,
+                _memoryDiagnostics);
+        }
         _memoryStore = new LongTermMemoryStore(
             settings.LongTermMemoryDatabasePath,
+            embeddingProvider,
             diagnostics: _memoryDiagnostics);
         _memoryWriter = new MemoryWriter(
             _memoryStore,
@@ -278,25 +293,11 @@ internal sealed class CompanionSession : IDisposable
                             .TakeLast(8)
                             .Select(message => $"{message.Role}: {message.Content}")
                             .ToList();
-                        MemoryWriteResult writeResult = await _memoryWriter.ConsolidateAsync(
+                        _ = ConsolidateMemoryInBackgroundAsync(
                             persistedUserMessage,
                             recentConversation,
-                            cancellationToken);
-                        await TraceAsync(
                             turnId,
-                            turnStarted,
-                            "MEMORY",
-                            "consolidation_complete",
-                            new Dictionary<string, object?>
-                            {
-                                ["attempted"] = writeResult.Attempted,
-                                ["episodic_writes"] = writeResult.EpisodicWrites,
-                                ["semantic_writes"] = writeResult.SemanticWrites,
-                                ["rejected_candidates"] = writeResult.RejectedCandidates,
-                                ["rejection"] = writeResult.RejectionReason,
-                                ["extraction_provider"] = writeResult.ExtractionProvider,
-                                ["extraction_model"] = writeResult.ExtractionModel
-                            });
+                            turnStarted);
                     }
                 }
                 catch (OperationCanceledException)
@@ -669,6 +670,63 @@ internal sealed class CompanionSession : IDisposable
             true);
     }
 
+    private async Task ConsolidateMemoryInBackgroundAsync(
+        PersistedMessage sourceMessage,
+        IReadOnlyList<string> recentConversation,
+        Guid turnId,
+        long turnStarted)
+    {
+        bool lockHeld = false;
+        try
+        {
+            await Task.Delay(250, _lifetimeCancellation.Token);
+            await _memoryConsolidationLock.WaitAsync(_lifetimeCancellation.Token);
+            lockHeld = true;
+            MemoryWriteResult writeResult = await _memoryWriter.ConsolidateAsync(
+                sourceMessage,
+                recentConversation,
+                _lifetimeCancellation.Token);
+            await TraceAsync(
+                turnId,
+                turnStarted,
+                "MEMORY",
+                "consolidation_complete",
+                new Dictionary<string, object?>
+                {
+                    ["background"] = true,
+                    ["attempted"] = writeResult.Attempted,
+                    ["episodic_writes"] = writeResult.EpisodicWrites,
+                    ["semantic_writes"] = writeResult.SemanticWrites,
+                    ["rejected_candidates"] = writeResult.RejectedCandidates,
+                    ["rejection"] = writeResult.RejectionReason,
+                    ["extraction_provider"] = writeResult.ExtractionProvider,
+                    ["extraction_model"] = writeResult.ExtractionModel
+                });
+        }
+        catch (OperationCanceledException)
+        {
+            // Application shutdown cancelled low-priority memory work.
+        }
+        catch (Exception ex)
+        {
+            await TraceAsync(
+                turnId,
+                turnStarted,
+                "MEMORY",
+                "error",
+                new Dictionary<string, object?>
+                {
+                    ["operation"] = "background_consolidation",
+                    ["message"] = ex.Message
+                });
+        }
+        finally
+        {
+            if (lockHeld)
+                _memoryConsolidationLock.Release();
+        }
+    }
+
     private void TrimHistory()
     {
         int excess = _history.Count - _settings.HistoryMessageLimit;
@@ -693,9 +751,11 @@ internal sealed class CompanionSession : IDisposable
 
     public void Dispose()
     {
+        _lifetimeCancellation.Cancel();
         if (_llmProvider is IDisposable disposableProvider)
             disposableProvider.Dispose();
         _ttsClient.Dispose();
+        _memoryStore.Dispose();
         _memoryDiagnostics.Dispose();
         _turnLock.Dispose();
     }
