@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Channels;
@@ -22,6 +23,7 @@ internal sealed class CompanionSession : IDisposable
     private readonly LatencyLogger _latencyLogger;
     private readonly LongTermMemoryStore _memoryStore;
     private readonly MemoryWriter _memoryWriter;
+    private readonly MemoryDiagnosticsLogger _memoryDiagnostics;
     private readonly IAvatarIntentPlanner? _avatarIntentPlanner;
     private readonly AvatarDiagnosticsLogger? _avatarDiagnostics;
     private readonly List<ChatMessage> _history = [];
@@ -40,8 +42,18 @@ internal sealed class CompanionSession : IDisposable
         _ttsClient = ttsClient;
         _latencyLogger = latencyLogger;
         _avatarDiagnostics = avatarDiagnostics;
-        _memoryStore = new LongTermMemoryStore(settings.LongTermMemoryDatabasePath);
-        _memoryWriter = new MemoryWriter(_memoryStore, settings.MemoryWriteIntervalTurns);
+        _memoryDiagnostics = new MemoryDiagnosticsLogger(Environment.CurrentDirectory);
+        _memoryStore = new LongTermMemoryStore(
+            settings.LongTermMemoryDatabasePath,
+            diagnostics: _memoryDiagnostics);
+        _memoryWriter = new MemoryWriter(
+            _memoryStore,
+            settings.MemoryWriteIntervalTurns,
+            new LlmMemoryExtractionProvider(
+                llmProvider,
+                settings.FastLlmModel,
+                new RuleBasedMemoryExtractionProvider()),
+            _memoryDiagnostics);
         _avatarIntentPlanner = settings.AvatarLlmPlannerEnabled
             ? new LlmAvatarIntentPlanner(llmProvider)
             : null;
@@ -262,7 +274,14 @@ internal sealed class CompanionSession : IDisposable
                     await _memoryStore.StoreMessageAsync("assistant", assistantText, cancellationToken);
                     if (persistedUserMessage is not null)
                     {
-                        MemoryWriteResult writeResult = await _memoryWriter.ConsolidateAsync(persistedUserMessage, cancellationToken);
+                        IReadOnlyList<string> recentConversation = _history
+                            .TakeLast(8)
+                            .Select(message => $"{message.Role}: {message.Content}")
+                            .ToList();
+                        MemoryWriteResult writeResult = await _memoryWriter.ConsolidateAsync(
+                            persistedUserMessage,
+                            recentConversation,
+                            cancellationToken);
                         await TraceAsync(
                             turnId,
                             turnStarted,
@@ -273,7 +292,10 @@ internal sealed class CompanionSession : IDisposable
                                 ["attempted"] = writeResult.Attempted,
                                 ["episodic_writes"] = writeResult.EpisodicWrites,
                                 ["semantic_writes"] = writeResult.SemanticWrites,
-                                ["rejection"] = writeResult.RejectionReason
+                                ["rejected_candidates"] = writeResult.RejectedCandidates,
+                                ["rejection"] = writeResult.RejectionReason,
+                                ["extraction_provider"] = writeResult.ExtractionProvider,
+                                ["extraction_model"] = writeResult.ExtractionModel
                             });
                     }
                 }
@@ -674,6 +696,7 @@ internal sealed class CompanionSession : IDisposable
         if (_llmProvider is IDisposable disposableProvider)
             disposableProvider.Dispose();
         _ttsClient.Dispose();
+        _memoryDiagnostics.Dispose();
         _turnLock.Dispose();
     }
 

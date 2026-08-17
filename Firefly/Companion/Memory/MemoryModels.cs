@@ -21,7 +21,9 @@ internal sealed record SemanticMemoryCandidate(
     string Predicate,
     string Object,
     double Confidence,
-    double Importance);
+    double Importance,
+    string NormalizedKey = "",
+    string Status = "active");
 
 internal sealed record MemoryExtraction(
     IReadOnlyList<EpisodicMemoryCandidate> Episodic,
@@ -33,7 +35,8 @@ internal sealed record RetrievedMemory(
     double Score,
     double Importance,
     Guid SourceMessageId,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    string RetrievalReason = "");
 
 internal sealed record MemoryRetrievalResult(IReadOnlyList<RetrievedMemory> Memories)
 {

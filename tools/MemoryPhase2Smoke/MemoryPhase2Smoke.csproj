@@ -10,5 +10,6 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\..\Firefly\Companion\Memory\*.cs" Link="Memory\%(Filename)%(Extension)" />
+    <Compile Include="..\..\Firefly\Companion\LLM\ILLMProvider.cs" Link="LLM\ILLMProvider.cs" />
   </ItemGroup>
 </Project>

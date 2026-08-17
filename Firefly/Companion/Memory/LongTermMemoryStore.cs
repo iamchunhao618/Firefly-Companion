@@ -18,11 +18,15 @@ internal sealed class LongTermMemoryStore
 {
     private readonly string _connectionString;
     private readonly IMemoryEmbeddingProvider _embeddingProvider;
+    private readonly MemoryDiagnosticsLogger? _diagnostics;
     private readonly Guid _sessionId = Guid.CreateVersion7();
     private readonly SemaphoreSlim _initializationLock = new(1, 1);
     private bool _initialized;
 
-    public LongTermMemoryStore(string databasePath, IMemoryEmbeddingProvider? embeddingProvider = null)
+    public LongTermMemoryStore(
+        string databasePath,
+        IMemoryEmbeddingProvider? embeddingProvider = null,
+        MemoryDiagnosticsLogger? diagnostics = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
         string fullPath = Path.GetFullPath(databasePath);
@@ -35,6 +39,7 @@ internal sealed class LongTermMemoryStore
         }.ToString();
         DatabasePath = fullPath;
         _embeddingProvider = embeddingProvider ?? new HashEmbeddingProvider();
+        _diagnostics = diagnostics;
     }
 
     public string DatabasePath { get; }
@@ -98,37 +103,146 @@ internal sealed class LongTermMemoryStore
     {
         await EnsureInitializedAsync(cancellationToken);
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        string content = $"{candidate.Subject} {candidate.Predicate} {candidate.Object}";
+        string content = $"用户 {MemoryCanonicalizer.DisplayPredicate(candidate.Predicate)} {candidate.Object}";
         float[] embedding = _embeddingProvider.CreateEmbedding(content);
+        await using SqliteConnection connection = await OpenConnectionAsync(cancellationToken);
+        using SqliteTransaction transaction = connection.BeginTransaction();
+
+        string? activeId = null;
+        string? activeObject = null;
+        int activeVersion = 0;
+        await using (SqliteCommand readActive = connection.CreateCommand())
+        {
+            readActive.Transaction = transaction;
+            readActive.CommandText = """
+                SELECT id, object, version
+                FROM semantic_memories
+                WHERE normalized_key = $normalizedKey AND status = 'active'
+                ORDER BY updated_at DESC
+                LIMIT 1;
+                """;
+            readActive.Parameters.AddWithValue("$normalizedKey", candidate.NormalizedKey);
+            await using SqliteDataReader reader = await readActive.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                activeId = reader.GetString(0);
+                activeObject = reader.GetString(1);
+                activeVersion = reader.GetInt32(2);
+            }
+        }
+
+        if (activeId is not null && string.Equals(activeObject, candidate.Object, StringComparison.OrdinalIgnoreCase))
+        {
+            await UpdateSemanticRowAsync(
+                connection,
+                transaction,
+                activeId,
+                candidate,
+                sourceMessageId,
+                embedding,
+                now,
+                activeVersion,
+                cancellationToken);
+            transaction.Commit();
+            RecordConflict(candidate, sourceMessageId, "duplicate_refreshed", activeId, null, activeVersion);
+            return;
+        }
+
+        string? reusableId = null;
+        await using (SqliteCommand readSameObject = connection.CreateCommand())
+        {
+            readSameObject.Transaction = transaction;
+            readSameObject.CommandText = """
+                SELECT id FROM semantic_memories
+                WHERE subject = $subject AND predicate = $predicate AND object = $object
+                LIMIT 1;
+                """;
+            readSameObject.Parameters.AddWithValue("$subject", candidate.Subject);
+            readSameObject.Parameters.AddWithValue("$predicate", candidate.Predicate);
+            readSameObject.Parameters.AddWithValue("$object", candidate.Object);
+            reusableId = (string?)await readSameObject.ExecuteScalarAsync(cancellationToken);
+        }
+
+        string newId = reusableId ?? Guid.CreateVersion7().ToString("N");
+        int nextVersion = Math.Max(1, activeVersion + 1);
+        if (activeId is not null)
+        {
+            await using SqliteCommand supersede = connection.CreateCommand();
+            supersede.Transaction = transaction;
+            supersede.CommandText = """
+                UPDATE semantic_memories
+                SET status = 'superseded', superseded_by = $supersededBy, updated_at = $updatedAt
+                WHERE id = $id;
+                """;
+            supersede.Parameters.AddWithValue("$supersededBy", newId);
+            supersede.Parameters.AddWithValue("$updatedAt", FormatDate(now));
+            supersede.Parameters.AddWithValue("$id", activeId);
+            await supersede.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        if (reusableId is not null)
+        {
+            await UpdateSemanticRowAsync(
+                connection,
+                transaction,
+                reusableId,
+                candidate,
+                sourceMessageId,
+                embedding,
+                now,
+                nextVersion,
+                cancellationToken);
+        }
+        else
+        {
+            await using SqliteCommand insert = connection.CreateCommand();
+            insert.Transaction = transaction;
+            insert.CommandText = """
+                INSERT INTO semantic_memories
+                    (id, subject, predicate, object, normalized_key, status, superseded_by, version,
+                     confidence, importance, source_message_id, embedding, embedding_model,
+                     created_at, updated_at, last_accessed_at)
+                VALUES
+                    ($id, $subject, $predicate, $object, $normalizedKey, 'active', NULL, $version,
+                     $confidence, $importance, $sourceMessageId, $embedding, $embeddingModel,
+                     $createdAt, $updatedAt, $lastAccessedAt);
+                """;
+            AddSemanticParameters(insert, newId, candidate, sourceMessageId, embedding, now, nextVersion);
+            await insert.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        transaction.Commit();
+        RecordConflict(
+            candidate,
+            sourceMessageId,
+            activeId is null ? "inserted" : "superseded_previous_value",
+            newId,
+            activeId,
+            nextVersion);
+    }
+
+    public async Task<IReadOnlyList<string>> GetActiveSemanticBackgroundAsync(
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        await EnsureInitializedAsync(cancellationToken);
         await using SqliteConnection connection = await OpenConnectionAsync(cancellationToken);
         await using SqliteCommand command = connection.CreateCommand();
         command.CommandText = """
-            INSERT INTO semantic_memories
-                (id, subject, predicate, object, confidence, importance, source_message_id, embedding, embedding_model, created_at, updated_at, last_accessed_at)
-            VALUES
-                ($id, $subject, $predicate, $object, $confidence, $importance, $sourceMessageId, $embedding, $embeddingModel, $createdAt, $updatedAt, $lastAccessedAt)
-            ON CONFLICT(subject, predicate, object) DO UPDATE SET
-                confidence = MAX(semantic_memories.confidence, excluded.confidence),
-                importance = MAX(semantic_memories.importance, excluded.importance),
-                source_message_id = excluded.source_message_id,
-                embedding = excluded.embedding,
-                embedding_model = excluded.embedding_model,
-                updated_at = excluded.updated_at,
-                last_accessed_at = excluded.last_accessed_at;
+            SELECT subject, predicate, object
+            FROM semantic_memories
+            WHERE status = 'active'
+            ORDER BY importance DESC, updated_at DESC
+            LIMIT $limit;
             """;
-        command.Parameters.AddWithValue("$id", Guid.CreateVersion7().ToString("N"));
-        command.Parameters.AddWithValue("$subject", candidate.Subject);
-        command.Parameters.AddWithValue("$predicate", candidate.Predicate);
-        command.Parameters.AddWithValue("$object", candidate.Object);
-        command.Parameters.AddWithValue("$confidence", candidate.Confidence);
-        command.Parameters.AddWithValue("$importance", candidate.Importance);
-        command.Parameters.AddWithValue("$sourceMessageId", sourceMessageId.ToString("N"));
-        command.Parameters.Add("$embedding", SqliteType.Blob).Value = SerializeEmbedding(embedding);
-        command.Parameters.AddWithValue("$embeddingModel", _embeddingProvider.ModelName);
-        command.Parameters.AddWithValue("$createdAt", FormatDate(now));
-        command.Parameters.AddWithValue("$updatedAt", FormatDate(now));
-        command.Parameters.AddWithValue("$lastAccessedAt", FormatDate(now));
-        await command.ExecuteNonQueryAsync(cancellationToken);
+        command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 100));
+        await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+        List<string> facts = [];
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            facts.Add($"{reader.GetString(0)} {MemoryCanonicalizer.DisplayPredicate(reader.GetString(1))} {reader.GetString(2)}");
+        }
+        return facts;
     }
 
     public async Task<MemoryRetrievalResult> RetrieveAsync(string query, int limit, CancellationToken cancellationToken)
@@ -211,6 +325,10 @@ internal sealed class LongTermMemoryStore
                     subject TEXT NOT NULL,
                     predicate TEXT NOT NULL,
                     object TEXT NOT NULL,
+                    normalized_key TEXT,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    superseded_by TEXT,
+                    version INTEGER NOT NULL DEFAULT 1,
                     confidence REAL NOT NULL CHECK(confidence >= 0 AND confidence <= 1),
                     importance REAL NOT NULL CHECK(importance >= 0 AND importance <= 1),
                     source_message_id TEXT NOT NULL,
@@ -224,12 +342,136 @@ internal sealed class LongTermMemoryStore
                 CREATE INDEX IF NOT EXISTS ix_semantic_updated ON semantic_memories(updated_at);
                 """;
             await command.ExecuteNonQueryAsync(cancellationToken);
+            await EnsureSemanticV2ColumnsAsync(connection, cancellationToken);
             _initialized = true;
         }
         finally
         {
             _initializationLock.Release();
         }
+    }
+
+    private static async Task EnsureSemanticV2ColumnsAsync(
+        SqliteConnection connection,
+        CancellationToken cancellationToken)
+    {
+        HashSet<string> columns = new(StringComparer.OrdinalIgnoreCase);
+        await using (SqliteCommand inspect = connection.CreateCommand())
+        {
+            inspect.CommandText = "PRAGMA table_info(semantic_memories);";
+            await using SqliteDataReader reader = await inspect.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+                columns.Add(reader.GetString(1));
+        }
+
+        (string Name, string Definition)[] additions =
+        [
+            ("normalized_key", "TEXT"),
+            ("status", "TEXT NOT NULL DEFAULT 'active'"),
+            ("superseded_by", "TEXT"),
+            ("version", "INTEGER NOT NULL DEFAULT 1")
+        ];
+        foreach ((string name, string definition) in additions)
+        {
+            if (columns.Contains(name))
+                continue;
+            await using SqliteCommand alter = connection.CreateCommand();
+            alter.CommandText = $"ALTER TABLE semantic_memories ADD COLUMN {name} {definition};";
+            await alter.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await using SqliteCommand migrate = connection.CreateCommand();
+        migrate.CommandText = """
+            UPDATE semantic_memories
+            SET normalized_key = lower(trim(subject)) || '|' || lower(trim(predicate))
+            WHERE normalized_key IS NULL OR trim(normalized_key) = '';
+            UPDATE semantic_memories SET status = 'active' WHERE status IS NULL OR trim(status) = '';
+            UPDATE semantic_memories SET version = 1 WHERE version IS NULL OR version < 1;
+            CREATE INDEX IF NOT EXISTS ix_semantic_normalized_status
+                ON semantic_memories(normalized_key, status, updated_at);
+            """;
+        await migrate.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private async Task UpdateSemanticRowAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        string id,
+        SemanticMemoryCandidate candidate,
+        Guid sourceMessageId,
+        float[] embedding,
+        DateTimeOffset now,
+        int version,
+        CancellationToken cancellationToken)
+    {
+        await using SqliteCommand update = connection.CreateCommand();
+        update.Transaction = transaction;
+        update.CommandText = """
+            UPDATE semantic_memories SET
+                subject = $subject,
+                predicate = $predicate,
+                object = $object,
+                normalized_key = $normalizedKey,
+                status = 'active',
+                superseded_by = NULL,
+                version = $version,
+                confidence = MAX(confidence, $confidence),
+                importance = MAX(importance, $importance),
+                source_message_id = $sourceMessageId,
+                embedding = $embedding,
+                embedding_model = $embeddingModel,
+                updated_at = $updatedAt,
+                last_accessed_at = $lastAccessedAt
+            WHERE id = $id;
+            """;
+        AddSemanticParameters(update, id, candidate, sourceMessageId, embedding, now, version);
+        await update.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private void AddSemanticParameters(
+        SqliteCommand command,
+        string id,
+        SemanticMemoryCandidate candidate,
+        Guid sourceMessageId,
+        float[] embedding,
+        DateTimeOffset now,
+        int version)
+    {
+        command.Parameters.AddWithValue("$id", id);
+        command.Parameters.AddWithValue("$subject", candidate.Subject);
+        command.Parameters.AddWithValue("$predicate", candidate.Predicate);
+        command.Parameters.AddWithValue("$object", candidate.Object);
+        command.Parameters.AddWithValue("$normalizedKey", candidate.NormalizedKey);
+        command.Parameters.AddWithValue("$version", version);
+        command.Parameters.AddWithValue("$confidence", candidate.Confidence);
+        command.Parameters.AddWithValue("$importance", candidate.Importance);
+        command.Parameters.AddWithValue("$sourceMessageId", sourceMessageId.ToString("N"));
+        command.Parameters.Add("$embedding", SqliteType.Blob).Value = SerializeEmbedding(embedding);
+        command.Parameters.AddWithValue("$embeddingModel", _embeddingProvider.ModelName);
+        command.Parameters.AddWithValue("$createdAt", FormatDate(now));
+        command.Parameters.AddWithValue("$updatedAt", FormatDate(now));
+        command.Parameters.AddWithValue("$lastAccessedAt", FormatDate(now));
+    }
+
+    private void RecordConflict(
+        SemanticMemoryCandidate candidate,
+        Guid sourceMessageId,
+        string action,
+        string activeId,
+        string? supersededId,
+        int version)
+    {
+        _diagnostics?.Record("semantic_upsert", sourceMessageId, new Dictionary<string, object?>
+        {
+            ["normalized_key"] = candidate.NormalizedKey,
+            ["predicate"] = candidate.Predicate,
+            ["object"] = candidate.Object,
+            ["conflict_action"] = action,
+            ["active_id"] = activeId,
+            ["superseded_id"] = supersededId,
+            ["version"] = version,
+            ["embedding_model"] = _embeddingProvider.ModelName
+        });
     }
 
     private async Task<List<StoredMemory>> ReadEpisodicAsync(SqliteConnection connection, CancellationToken cancellationToken)
@@ -263,7 +505,8 @@ internal sealed class LongTermMemoryStore
         await using SqliteCommand command = connection.CreateCommand();
         command.CommandText = """
             SELECT id, subject, predicate, object, confidence, importance, source_message_id, embedding, embedding_model, created_at
-            FROM semantic_memories;
+            FROM semantic_memories
+            WHERE status = 'active';
             """;
         await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
         List<StoredMemory> result = [];
@@ -272,7 +515,7 @@ internal sealed class LongTermMemoryStore
             float[]? embedding = ReadCompatibleEmbedding(reader.GetFieldValue<byte[]>(7), reader.GetString(8));
             if (embedding is null)
                 continue;
-            string content = $"{reader.GetString(1)} {reader.GetString(2)} {reader.GetString(3)}";
+            string content = $"用户 {MemoryCanonicalizer.DisplayPredicate(reader.GetString(2))} {reader.GetString(3)}";
             double combinedImportance = (reader.GetDouble(4) + reader.GetDouble(5)) / 2;
             result.Add(new(
                 reader.GetString(0),
