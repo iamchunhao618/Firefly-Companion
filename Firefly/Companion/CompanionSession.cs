@@ -150,6 +150,7 @@ internal sealed class CompanionSession : IDisposable
             int chunkIndex = 0;
             int segmentIndex = 0;
             bool avatarRefinementStarted = false;
+            AvatarResponseBehaviorPolicy avatarPolicy = new(userText);
             try
             {
                 await foreach (string token in _llmProvider.StreamChatAsync(messages, cancellationToken))
@@ -176,8 +177,9 @@ internal sealed class CompanionSession : IDisposable
                     foreach (TextSegment textSegment in sentenceAccumulator.Push(token))
                     {
                         segmentIndex++;
-                        AvatarBehavior behavior = AvatarHeuristicPlanner.Plan(userText, textSegment.Text);
-                        RecordAvatarPlan(turnId, segmentIndex, behavior, textSegment.Text);
+                        AvatarPolicyDecision decision = avatarPolicy.Decide(segmentIndex, textSegment.Text);
+                        AvatarBehavior behavior = decision.Selected;
+                        RecordAvatarPlan(turnId, segmentIndex, decision, textSegment.Text);
                         if (!avatarRefinementStarted &&
                             _avatarIntentPlanner is not null &&
                             AvatarHeuristicPlanner.ShouldRequestLlmRefinement(behavior))
@@ -205,8 +207,9 @@ internal sealed class CompanionSession : IDisposable
                 if (remainder is not null)
                 {
                     segmentIndex++;
-                    AvatarBehavior behavior = AvatarHeuristicPlanner.Plan(userText, remainder.Text);
-                    RecordAvatarPlan(turnId, segmentIndex, behavior, remainder.Text);
+                    AvatarPolicyDecision decision = avatarPolicy.Decide(segmentIndex, remainder.Text);
+                    AvatarBehavior behavior = decision.Selected;
+                    RecordAvatarPlan(turnId, segmentIndex, decision, remainder.Text);
                     if (!avatarRefinementStarted &&
                         _avatarIntentPlanner is not null &&
                         AvatarHeuristicPlanner.ShouldRequestLlmRefinement(behavior))
@@ -606,14 +609,13 @@ internal sealed class CompanionSession : IDisposable
                 "proposal_received",
                 behavior,
                 null,
-                "async_result_will_be_applied_directly_by_current_phase3_path",
-                true);
+                "async_result_forwarded_as_proposal_to_single_writer_coordinator");
             await onAvatarBehavior(new AvatarBehaviorCommand(
                 turnId,
                 segmentId,
                 "llm_sidecar",
                 behavior,
-                "async_refinement_direct_apply_without_segment_relevance_guard"));
+                "async_refinement_proposal_requires_turn_and_segment_validation"));
             await TraceAsync(turnId, turnStarted, "AVATAR", "llm_behavior_refined", AvatarDetails(behavior));
         }
         catch (OperationCanceledException)
@@ -631,7 +633,7 @@ internal sealed class CompanionSession : IDisposable
         }
     }
 
-    private void RecordAvatarPlan(Guid turnId, int segmentId, AvatarBehavior behavior, string text)
+    private void RecordAvatarPlan(Guid turnId, int segmentId, AvatarPolicyDecision decision, string text)
     {
         string preview = text.Length <= 80 ? text : text[..80];
         _avatarDiagnostics?.Record(
@@ -639,9 +641,9 @@ internal sealed class CompanionSession : IDisposable
             segmentId,
             "local_planner",
             "proposal_received",
-            behavior,
+            decision.Selected,
             null,
-            $"per_segment_heuristic; text={preview}",
+            $"{decision.Reason}; candidate={decision.Candidate.Emotion}; explicit_transition={decision.IsExplicitTransition}; text={preview}",
             true);
     }
 

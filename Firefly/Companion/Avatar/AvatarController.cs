@@ -46,6 +46,21 @@ internal sealed class AvatarController : IDisposable
             "controller_initial_state");
     }
 
+    public void BeginTurn(Guid turnId)
+    {
+        ThrowIfDisposed();
+        CancelPendingReset("cancelled_by_new_turn_generation");
+        _diagnostics?.Record(
+            turnId,
+            0,
+            "new_turn",
+            "controller_turn_started",
+            null,
+            _activeBinding.ExpressionId,
+            "pending_reset_from_previous_turn_cancelled",
+            true);
+    }
+
     public void BeginSpeech(AvatarBehavior behavior) =>
         BeginSpeech(new AvatarBehaviorCommand(
             Guid.Empty,
@@ -88,14 +103,19 @@ internal sealed class AvatarController : IDisposable
                 started);
         }
 
-        _driver.SetExpression(binding.ExpressionId);
+        bool expressionChanged = !string.Equals(
+            _activeBinding.ExpressionId,
+            binding.ExpressionId,
+            StringComparison.Ordinal);
+        if (expressionChanged)
+            _driver.SetExpression(binding.ExpressionId);
         _activeBinding = binding;
         _activeCommand = command;
         _diagnostics?.Record(
             command.TurnId,
             command.SegmentId,
             command.Source,
-            "expression_applied",
+            expressionChanged ? "expression_applied" : "expression_held",
             behavior,
             binding.ExpressionId,
             command.Reason,

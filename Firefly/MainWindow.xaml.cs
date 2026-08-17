@@ -33,6 +33,7 @@ public sealed partial class MainWindow : Window
 
     private CompanionSession? _companionSession;
     private AvatarController? _avatarController;
+    private AvatarBehaviorCoordinator? _avatarCoordinator;
     private AvatarDiagnosticsLogger? _avatarDiagnostics;
     private VoiceInputController? _voiceInputController;
     private CancellationTokenSource? _companionTurnCancellation;
@@ -93,6 +94,7 @@ public sealed partial class MainWindow : Window
                         DispatcherQueue.TryEnqueue(() => action());
                 },
                 _avatarDiagnostics);
+            _avatarCoordinator = new AvatarBehaviorCoordinator(_avatarController, _avatarDiagnostics);
             _companionSession = new CompanionSession(
                 settings,
                 provider,
@@ -186,9 +188,12 @@ public sealed partial class MainWindow : Window
         _companionTurnCancellation?.Cancel();
         _companionTurnCancellation?.Dispose();
         _companionTurnCancellation = new CancellationTokenSource();
+        Guid activeTurnId = traceTurnId ?? Guid.CreateVersion7();
+        long activeTurnStarted = traceStartedTimestamp ?? Stopwatch.GetTimestamp();
 
         try
         {
+            await RunOnUiAsync(() => _avatarCoordinator?.BeginTurn(activeTurnId));
             await _companionSession.SendAsync(
                 userText,
                 token => RunOnUiAsync(() =>
@@ -197,12 +202,12 @@ public sealed partial class MainWindow : Window
                     CompanionMessageList.ScrollIntoView(assistantMessage);
                 }),
                 status => RunOnUiAsync(() => CompanionStatusText.Text = status),
-                command => RunOnUiAsync(() => _avatarController?.BeginSpeech(command)),
-                (turnId, segmentId) => RunOnUiAsync(() => _avatarController?.EndSpeech(turnId, segmentId)),
+                command => RunOnUiAsync(() => _avatarCoordinator?.Handle(command)),
+                (turnId, segmentId) => RunOnUiAsync(() => _avatarCoordinator?.EndSpeech(turnId, segmentId)),
                 PlayCompanionAudioAsync,
                 _companionTurnCancellation.Token,
-                traceTurnId,
-                traceStartedTimestamp);
+                activeTurnId,
+                activeTurnStarted);
         }
         catch (OperationCanceledException)
         {
