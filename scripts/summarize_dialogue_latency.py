@@ -63,7 +63,14 @@ def summarize_turn(turn_id: str, rows: list[dict[str, Any]], show_timeline: bool
     if elapsed(tts_request) is not None and elapsed(llm_complete) is not None:
         overlap = elapsed(llm_complete) - elapsed(tts_request)
         print(f"LLM/TTS overlap:          {format_seconds(max(overlap, 0))}")
-        print("Architecture:             B — streamed text reaches TTS before LLM completion")
+        uses_pcm_stream = any(
+            (row.get("details") or {}).get("transport") == "pcm_stream"
+            for row in rows
+        )
+        if uses_pcm_stream:
+            print("Architecture:             C - LLM, TTS PCM and playback are overlapped")
+        else:
+            print("Architecture:             B - streamed text reaches TTS before LLM completion")
 
     segment_rows: dict[int, dict[str, dict[str, Any]]] = defaultdict(dict)
     for row in rows:
@@ -94,7 +101,11 @@ def summarize_turn(turn_id: str, rows: list[dict[str, Any]], show_timeline: bool
 
     if gaps:
         print(f"Maximum inter-segment gap: {format_seconds(max(gaps))}")
-        print(f"Audio queue underruns:     {sum(gap > 100 for gap in gaps)}")
+        underrun_events = sum(
+            row.get("stage") == "AUDIO" and row.get("event_name") == "queue_underrun"
+            for row in rows
+        )
+        print(f"Audio queue underruns:     {underrun_events}")
     else:
         print("Maximum inter-segment gap: n/a")
         print("Audio queue underruns:     n/a (fewer than two played segments)")

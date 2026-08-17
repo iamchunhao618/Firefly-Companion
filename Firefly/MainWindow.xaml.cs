@@ -2,6 +2,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Firefly.Companion;
 using Firefly.Companion.LLM;
+using Live2DCSharpSDK.WinUI.LApp;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -74,12 +75,27 @@ public sealed partial class MainWindow : Window
             _companionSession = new CompanionSession(settings, provider, ttsClient, latencyLogger);
             CompanionMessages.Add(new CompanionMessageViewModel("流萤", "我在。想聊点什么？"));
             CompanionStatusText.Text = "就绪";
+            _ = WarmupCompanionAudioAsync(_companionSession);
         }
         catch (Exception ex)
         {
             CompanionSendButton.IsEnabled = false;
             CompanionStatusText.Text = $"AI Companion 初始化失败：{ex.Message}";
             Debug.WriteLine(ex);
+        }
+    }
+
+    private static async Task WarmupCompanionAudioAsync(CompanionSession session)
+    {
+        try
+        {
+            await session.WarmupTtsAsync(CancellationToken.None);
+            Debug.WriteLine("GPT-SoVITS silent warmup completed.");
+        }
+        catch (Exception ex)
+        {
+            // Do not make chat unavailable when the optional local TTS service is still starting.
+            Debug.WriteLine($"GPT-SoVITS silent warmup skipped: {ex.Message}");
         }
     }
 
@@ -154,19 +170,16 @@ public sealed partial class MainWindow : Window
     }
 
 
-    private async Task<TimeSpan> PlayCompanionAudioAsync(string filePath, CancellationToken cancellationToken)
+    private async Task<TimeSpan> PlayCompanionAudioAsync(StreamingPcmBuffer audioBuffer, CancellationToken cancellationToken)
     {
-        TimeSpan duration = TimeSpan.Zero;
+        Task<TimeSpan>? playback = null;
         await RunOnUiAsync(() =>
         {
             if (live2dPanel.LApp.Live2dManager.GetModelNum() == 0)
                 throw new InvalidOperationException("Live2D model is not loaded.");
-            duration = live2dPanel.LApp.Live2dManager.GetModel(0).PlayVoice(filePath);
+            playback = live2dPanel.LApp.Live2dManager.GetModel(0).PlayStreamingVoiceAsync(audioBuffer, cancellationToken);
         });
-        if (duration <= TimeSpan.Zero)
-            throw new InvalidDataException("Generated WAV could not be decoded for lip sync.");
-        await Task.Delay(duration + TimeSpan.FromMilliseconds(200), cancellationToken);
-        return duration;
+        return await (playback ?? throw new InvalidOperationException("The Live2D audio player was not initialized."));
     }
 
 

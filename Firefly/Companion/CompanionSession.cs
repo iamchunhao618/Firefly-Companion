@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
+using Live2DCSharpSDK.WinUI.LApp;
 
 namespace Firefly.Companion;
 
@@ -37,7 +38,7 @@ internal sealed class CompanionSession : IDisposable
         string userText,
         Func<string, Task> onToken,
         Func<string, Task> onStatus,
-        Func<string, CancellationToken, Task<TimeSpan>> playAudio,
+        Func<StreamingPcmBuffer, CancellationToken, Task<TimeSpan>> playAudio,
         CancellationToken cancellationToken)
     {
         if (!await _turnLock.WaitAsync(0, cancellationToken))
@@ -59,12 +60,24 @@ internal sealed class CompanionSession : IDisposable
 
             Channel<SpeechSegment> sentenceChannel = Channel.CreateUnbounded<SpeechSegment>(
                 new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
-            Task audioWorker = RunAudioPipelineAsync(
+            Channel<AudioSegment> audioChannel = Channel.CreateUnbounded<AudioSegment>(
+                new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+            AudioQueueCounter audioQueueCounter = new();
+            Task ttsWorker = RunTtsPipelineAsync(
                 sentenceChannel.Reader,
+                audioChannel.Writer,
+                turnId,
+                turnStarted,
+                onStatus,
+                audioQueueCounter,
+                cancellationToken);
+            Task audioWorker = RunAudioPlaybackPipelineAsync(
+                audioChannel.Reader,
                 turnId,
                 turnStarted,
                 onStatus,
                 playAudio,
+                audioQueueCounter,
                 cancellationToken);
 
             StringBuilder reply = new();
@@ -122,6 +135,7 @@ internal sealed class CompanionSession : IDisposable
             catch (Exception ex)
             {
                 sentenceChannel.Writer.TryComplete(ex);
+                try { await ttsWorker; } catch { }
                 try { await audioWorker; } catch { }
                 throw;
             }
@@ -134,6 +148,7 @@ internal sealed class CompanionSession : IDisposable
                 "LLM",
                 "complete",
                 new Dictionary<string, object?> { ["characters"] = reply.Length });
+            await ttsWorker;
             await audioWorker;
 
             string assistantText = reply.ToString().Trim();
@@ -152,75 +167,171 @@ internal sealed class CompanionSession : IDisposable
         }
     }
 
-    private async Task RunAudioPipelineAsync(
+    /// <summary>
+    /// Performs one silent inference while the companion is opening so CUDA and
+    /// the voice-conditioning path are warm before the first user turn.
+    /// </summary>
+    public async Task WarmupTtsAsync(CancellationToken cancellationToken)
+    {
+        TtsSynthesisResult result = await _ttsClient.SynthesizeAsync("嗯。", cancellationToken);
+        try
+        {
+            File.Delete(result.FilePath);
+        }
+        catch
+        {
+            // A later normal cleanup or application exit can remove a stale warmup file.
+        }
+    }
+
+    private async Task RunTtsPipelineAsync(
         ChannelReader<SpeechSegment> sentences,
+        ChannelWriter<AudioSegment> audioWriter,
         Guid turnId,
         long turnStarted,
         Func<string, Task> onStatus,
-        Func<string, CancellationToken, Task<TimeSpan>> playAudio,
+        AudioQueueCounter audioQueueCounter,
         CancellationToken cancellationToken)
     {
-        await foreach (SpeechSegment segment in sentences.ReadAllAsync(cancellationToken))
+        Exception? terminalError = null;
+        try
         {
-            string? audioPath = null;
+            await foreach (SpeechSegment segment in sentences.ReadAllAsync(cancellationToken))
+            {
+                try
+                {
+                    await onStatus("正在生成语音…");
+                    double ttsRequestAtMs = Stopwatch.GetElapsedTime(turnStarted).TotalMilliseconds;
+                    await _latencyLogger.WriteAsync(
+                        turnId,
+                        "TTS",
+                        "request_start",
+                        ttsRequestAtMs,
+                        SegmentDetails(segment));
+                    StreamingPcmBuffer audioBuffer = new();
+                    int queueDepth = audioQueueCounter.Increment();
+                    await audioWriter.WriteAsync(new AudioSegment(segment, audioBuffer), cancellationToken);
+                    Dictionary<string, object?> enqueueDetails = new(SegmentDetails(segment))
+                    {
+                        ["queue_depth"] = queueDepth,
+                        ["transport"] = "pcm_stream"
+                    };
+                    await TraceAsync(turnId, turnStarted, "AUDIO", "enqueue", enqueueDetails);
+
+                    StreamingTtsResult result = await _ttsClient.SynthesizeStreamingAsync(
+                        segment.Text,
+                        audioBuffer,
+                        firstAudio => _latencyLogger.WriteAsync(
+                            turnId,
+                            "TTS",
+                            "first_audio",
+                            ttsRequestAtMs + firstAudio.TimeToFirstPlayableAudioMs,
+                            new Dictionary<string, object?>
+                            {
+                                ["segment"] = segment.Index,
+                                ["tts_ttfa_ms"] = firstAudio.TimeToFirstPlayableAudioMs,
+                                ["response_headers_ms"] = firstAudio.ResponseHeadersMs,
+                                ["first_response_byte_ms"] = firstAudio.TimeToFirstResponseByteMs,
+                                ["transport"] = "pcm_stream"
+                            }),
+                        cancellationToken);
+                    await TraceAsync(
+                        turnId,
+                        turnStarted,
+                        "TTS",
+                        "segment_complete",
+                        new Dictionary<string, object?>
+                        {
+                            ["segment"] = segment.Index,
+                            ["tts_total_ms"] = result.TotalMs,
+                            ["audio_bytes"] = result.AudioBytes
+                        });
+
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    await onStatus($"语音暂不可用：{ex.Message}");
+                    await TraceAsync(
+                        turnId,
+                        turnStarted,
+                        "TTS",
+                        "error",
+                        new Dictionary<string, object?>
+                        {
+                            ["segment"] = segment.Index,
+                            ["message"] = ex.Message
+                        });
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            terminalError = ex;
+            throw;
+        }
+        finally
+        {
+            audioWriter.TryComplete(terminalError);
+        }
+    }
+
+    private async Task RunAudioPlaybackPipelineAsync(
+        ChannelReader<AudioSegment> audios,
+        Guid turnId,
+        long turnStarted,
+        Func<string, Task> onStatus,
+        Func<StreamingPcmBuffer, CancellationToken, Task<TimeSpan>> playAudio,
+        AudioQueueCounter audioQueueCounter,
+        CancellationToken cancellationToken)
+    {
+        bool hasCompletedPlayback = false;
+        while (true)
+        {
+            if (!audios.TryRead(out AudioSegment? audio))
+            {
+                if (hasCompletedPlayback && !audios.Completion.IsCompleted)
+                {
+                    await TraceAsync(turnId, turnStarted, "AUDIO", "queue_underrun");
+                }
+                if (!await audios.WaitToReadAsync(cancellationToken))
+                    break;
+                continue;
+            }
+
+            int queueDepth = audioQueueCounter.Decrement();
             try
             {
-                await onStatus("正在生成语音…");
-                double ttsRequestAtMs = Stopwatch.GetElapsedTime(turnStarted).TotalMilliseconds;
-                await _latencyLogger.WriteAsync(
-                    turnId,
-                    "TTS",
-                    "request_start",
-                    ttsRequestAtMs,
-                    SegmentDetails(segment));
-                TtsSynthesisResult result = await _ttsClient.SynthesizeAsync(segment.Text, cancellationToken);
-                audioPath = result.FilePath;
-                await _latencyLogger.WriteAsync(
-                    turnId,
-                    "TTS",
-                    "first_audio",
-                    ttsRequestAtMs + result.TimeToFirstPlayableAudioMs,
-                    new Dictionary<string, object?>
-                    {
-                        ["segment"] = segment.Index,
-                        ["tts_ttfa_ms"] = result.TimeToFirstPlayableAudioMs,
-                        ["response_headers_ms"] = result.ResponseHeadersMs,
-                        ["first_response_byte_ms"] = result.TimeToFirstResponseByteMs,
-                        ["tts_total_ms"] = result.TotalMs,
-                        ["audio_bytes"] = result.AudioBytes
-                    });
-                await TraceAsync(
-                    turnId,
-                    turnStarted,
-                    "TTS",
-                    "segment_complete",
-                    new Dictionary<string, object?>
-                    {
-                        ["segment"] = segment.Index,
-                        ["tts_total_ms"] = result.TotalMs,
-                        ["audio_bytes"] = result.AudioBytes
-                    });
-                await TraceAsync(turnId, turnStarted, "AUDIO", "enqueue", SegmentDetails(segment));
-
                 await onStatus("流萤正在说话…");
+                Task<TimeSpan> playback = playAudio(audio.Buffer, cancellationToken);
+                await audio.Buffer.FirstPcmReady.WaitAsync(cancellationToken);
                 double playbackStartAtMs = Stopwatch.GetElapsedTime(turnStarted).TotalMilliseconds;
+                Dictionary<string, object?> startDetails = new(SegmentDetails(audio.Segment))
+                {
+                    ["queue_depth"] = queueDepth,
+                    ["transport"] = "pcm_stream"
+                };
                 await _latencyLogger.WriteAsync(
                     turnId,
                     "AUDIO",
                     "playback_start",
                     playbackStartAtMs,
-                    SegmentDetails(segment));
-                TimeSpan duration = await playAudio(audioPath, cancellationToken);
-                await _latencyLogger.WriteAsync(
+                    startDetails);
+                TimeSpan duration = await playback;
+                await TraceAsync(
                     turnId,
+                    turnStarted,
                     "AUDIO",
                     "playback_end",
-                    playbackStartAtMs + duration.TotalMilliseconds,
                     new Dictionary<string, object?>
                     {
-                        ["segment"] = segment.Index,
+                        ["segment"] = audio.Segment.Index,
                         ["duration_ms"] = Math.Round(duration.TotalMilliseconds, 3)
                     });
+                hasCompletedPlayback = true;
             }
             catch (OperationCanceledException)
             {
@@ -228,20 +339,20 @@ internal sealed class CompanionSession : IDisposable
             }
             catch (Exception ex)
             {
-                await onStatus($"语音暂不可用：{ex.Message}");
+                await onStatus($"语音播放暂不可用：{ex.Message}");
                 await TraceAsync(
                     turnId,
                     turnStarted,
-                    "TTS",
+                    "AUDIO",
                     "error",
-                    new Dictionary<string, object?> { ["message"] = ex.Message });
+                    new Dictionary<string, object?>
+                    {
+                        ["segment"] = audio.Segment.Index,
+                        ["message"] = ex.Message
+                    });
             }
             finally
             {
-                if (!string.IsNullOrEmpty(audioPath))
-                {
-                    try { File.Delete(audioPath); } catch { }
-                }
             }
         }
     }
@@ -315,6 +426,17 @@ internal sealed class CompanionSession : IDisposable
     private sealed record SpeechSegment(int Index, string Text, string Boundary);
 
     private sealed record TextSegment(string Text, string Boundary);
+
+    private sealed record AudioSegment(SpeechSegment Segment, StreamingPcmBuffer Buffer);
+
+    private sealed class AudioQueueCounter
+    {
+        private int _depth;
+
+        public int Increment() => Interlocked.Increment(ref _depth);
+
+        public int Decrement() => Interlocked.Decrement(ref _depth);
+    }
 
     private sealed class SentenceAccumulator
     {

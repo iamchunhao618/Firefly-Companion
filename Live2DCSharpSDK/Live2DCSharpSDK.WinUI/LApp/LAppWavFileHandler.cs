@@ -1,8 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices.WindowsRuntime;
 using System.Threading;
 using System.Threading.Tasks;
 using Windows.Media.Core;
+using Windows.Media.MediaProperties;
 using Windows.Media.Playback;
 
 namespace Live2DCSharpSDK.WinUI.LApp;
@@ -14,6 +17,7 @@ namespace Live2DCSharpSDK.WinUI.LApp;
 public sealed class LAppWavFileHandler : IDisposable
 {
     private MediaPlayer? _player;
+    private readonly object _pcmLock = new();
 
     // 口型同步用单声道 PCM 数据（-1～1）
     private float[]? _pcmData;
@@ -21,6 +25,8 @@ public sealed class LAppWavFileHandler : IDisposable
     private int _sampleOffset;
     private float _userTimeSeconds;
     private float _lastRms;
+    private List<float>? _streamingPcmData;
+    private bool _streamPlaybackStarted;
 
     private CancellationTokenSource? _delayCts;
 
@@ -39,30 +45,60 @@ public sealed class LAppWavFileHandler : IDisposable
     /// <returns>若有更新则返回 true</returns>
     public bool Update(float deltaTimeSeconds)
     {
-        if (_pcmData == null || _sampleOffset >= _pcmData.Length)
+        lock (_pcmLock)
         {
-            _lastRms = 0f;
-            return false;
-        }
-
-        _userTimeSeconds += deltaTimeSeconds;
-        int goalOffset = Math.Min((int)(_userTimeSeconds * _sampleRate), _pcmData.Length);
-
-        int count = goalOffset - _sampleOffset;
-        float rms = 0f;
-        if (count > 0)
-        {
-            for (int i = _sampleOffset; i < goalOffset; i++)
+            if (_streamingPcmData is not null)
             {
-                float s = _pcmData[i];
-                rms += s * s;
-            }
-            rms = MathF.Sqrt(rms / count);
-        }
+                if (!_streamPlaybackStarted || _sampleOffset >= _streamingPcmData.Count)
+                {
+                    _lastRms = 0f;
+                    return false;
+                }
 
-        _lastRms = rms;
-        _sampleOffset = goalOffset;
-        return true;
+                _userTimeSeconds += deltaTimeSeconds;
+                int streamingGoalOffset = Math.Min((int)(_userTimeSeconds * _sampleRate), _streamingPcmData.Count);
+                int streamingCount = streamingGoalOffset - _sampleOffset;
+                float streamingRms = 0f;
+                if (streamingCount > 0)
+                {
+                    for (int i = _sampleOffset; i < streamingGoalOffset; i++)
+                    {
+                        float sample = _streamingPcmData[i];
+                        streamingRms += sample * sample;
+                    }
+                    streamingRms = MathF.Sqrt(streamingRms / streamingCount);
+                }
+
+                _lastRms = streamingRms;
+                _sampleOffset = streamingGoalOffset;
+                return true;
+            }
+
+            if (_pcmData == null || _sampleOffset >= _pcmData.Length)
+            {
+                _lastRms = 0f;
+                return false;
+            }
+
+            _userTimeSeconds += deltaTimeSeconds;
+            int goalOffset = Math.Min((int)(_userTimeSeconds * _sampleRate), _pcmData.Length);
+
+            int count = goalOffset - _sampleOffset;
+            float rms = 0f;
+            if (count > 0)
+            {
+                for (int i = _sampleOffset; i < goalOffset; i++)
+                {
+                    float sample = _pcmData[i];
+                    rms += sample * sample;
+                }
+                rms = MathF.Sqrt(rms / count);
+            }
+
+            _lastRms = rms;
+            _sampleOffset = goalOffset;
+            return true;
+        }
     }
 
     /// <summary>
@@ -80,6 +116,8 @@ public sealed class LAppWavFileHandler : IDisposable
         _player?.Pause();
 
         _pcmData = null;
+        _streamingPcmData = null;
+        _streamPlaybackStarted = false;
         _sampleOffset = 0;
         _userTimeSeconds = 0f;
         _lastRms = 0f;
@@ -107,6 +145,97 @@ public sealed class LAppWavFileHandler : IDisposable
         });
     }
 
+    /// <summary>
+    /// Plays GPT-SoVITS' chunked PCM as it arrives. The same PCM samples are
+    /// appended to the Live2D RMS buffer only when the media source consumes
+    /// them, so lip sync follows the audio actually handed to the player.
+    /// </summary>
+    public async Task<TimeSpan> PlayStreamingAsync(StreamingPcmBuffer buffer, CancellationToken cancellationToken)
+    {
+        PcmAudioFormat format = await buffer.FormatReady.WaitAsync(cancellationToken);
+        if (format.SampleRate <= 0 || format.Channels is < 1 or > 2 || format.BitsPerSample is not (8 or 16 or 24 or 32))
+            throw new InvalidDataException("The streamed audio format is not supported for playback.");
+
+        _delayCts?.Cancel();
+        _delayCts?.Dispose();
+        _delayCts = null;
+        _player?.Pause();
+
+        lock (_pcmLock)
+        {
+            _pcmData = null;
+            _streamingPcmData = [];
+            _sampleRate = format.SampleRate;
+            _sampleOffset = 0;
+            _userTimeSeconds = 0f;
+            _lastRms = 0f;
+            _streamPlaybackStarted = false;
+        }
+
+        using CancellationTokenSource readCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        AudioEncodingProperties encoding = AudioEncodingProperties.CreatePcm(
+            (uint)format.SampleRate,
+            (uint)format.Channels,
+            (uint)format.BitsPerSample);
+        MediaStreamSource source = new(new AudioStreamDescriptor(encoding))
+        {
+            BufferTime = TimeSpan.Zero,
+            CanSeek = false
+        };
+        TimeSpan sampleTimestamp = TimeSpan.Zero;
+        source.SampleRequested += async (_, args) =>
+        {
+            var deferral = args.Request.GetDeferral();
+            try
+            {
+                byte[]? pcm = await buffer.ReadAsync(readCancellation.Token);
+                if (pcm is null)
+                {
+                    args.Request.Sample = null;
+                    return;
+                }
+
+                AppendStreamingPcm(pcm, format);
+                TimeSpan sampleDuration = TimeSpan.FromSeconds(pcm.Length / (double)format.BytesPerSecond);
+                args.Request.Sample = MediaStreamSample.CreateFromBuffer(pcm.AsBuffer(), sampleTimestamp);
+                args.Request.Sample.Duration = sampleDuration;
+                sampleTimestamp += sampleDuration;
+                lock (_pcmLock)
+                {
+                    if (!_streamPlaybackStarted)
+                    {
+                        _streamPlaybackStarted = true;
+                        _userTimeSeconds = 0f;
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                args.Request.Sample = null;
+            }
+            finally
+            {
+                deferral.Complete();
+            }
+        };
+
+        _player ??= new MediaPlayer();
+        _player.Source = MediaSource.CreateFromMediaStreamSource(source);
+        _player.Play();
+
+        await buffer.FirstPcmReady.WaitAsync(cancellationToken);
+        long playbackStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        await buffer.Completion.WaitAsync(cancellationToken);
+
+        double audioSeconds = buffer.AudioBytes / (double)format.BytesPerSecond;
+        TimeSpan remaining = TimeSpan.FromSeconds(audioSeconds) - System.Diagnostics.Stopwatch.GetElapsedTime(playbackStarted);
+        if (remaining > TimeSpan.Zero)
+            await Task.Delay(remaining, cancellationToken);
+
+        readCancellation.Cancel();
+        return TimeSpan.FromSeconds(audioSeconds);
+    }
+
     /// <summary>停止播放并重置状态</summary>
     public void Stop()
     {
@@ -117,6 +246,8 @@ public sealed class LAppWavFileHandler : IDisposable
         _player?.Pause();
 
         _pcmData = null;
+        _streamingPcmData = null;
+        _streamPlaybackStarted = false;
         _sampleOffset = 0;
         _userTimeSeconds = 0f;
         _lastRms = 0f;
@@ -131,6 +262,43 @@ public sealed class LAppWavFileHandler : IDisposable
         _player.Source = MediaSource.CreateFromUri(new Uri(filePath));
         _player.Play();
     }
+
+    private void AppendStreamingPcm(byte[] pcm, PcmAudioFormat format)
+    {
+        int bytesPerSample = format.BitsPerSample / 8;
+        int bytesPerFrame = bytesPerSample * format.Channels;
+        int frameCount = pcm.Length / bytesPerFrame;
+        if (frameCount == 0)
+            return;
+
+        lock (_pcmLock)
+        {
+            if (_streamingPcmData is null)
+                return;
+
+            _streamingPcmData.Capacity = Math.Max(_streamingPcmData.Capacity, _streamingPcmData.Count + frameCount);
+            for (int frame = 0; frame < frameCount; frame++)
+            {
+                float mixed = 0f;
+                int frameOffset = frame * bytesPerFrame;
+                for (int channel = 0; channel < format.Channels; channel++)
+                {
+                    int offset = frameOffset + channel * bytesPerSample;
+                    mixed += ReadNormalizedPcm(pcm, offset, format.BitsPerSample);
+                }
+                _streamingPcmData.Add(mixed / format.Channels);
+            }
+        }
+    }
+
+    private static float ReadNormalizedPcm(byte[] pcm, int offset, int bitsPerSample) => bitsPerSample switch
+    {
+        8 => (pcm[offset] - 128) / 128f,
+        16 => BitConverter.ToInt16(pcm, offset) / 32768f,
+        24 => (pcm[offset] | (pcm[offset + 1] << 8) | ((sbyte)pcm[offset + 2] << 16)) / 8388608f,
+        32 => BitConverter.ToInt32(pcm, offset) / (float)int.MaxValue,
+        _ => 0f
+    };
 
     /// <summary>
     /// 解析 WAV 文件，加载口型同步用单声道 PCM 数据。
