@@ -197,7 +197,6 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition />
                     <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <TextBox x:Name="CompanionInput"
                          MinHeight="40"
@@ -209,19 +208,29 @@
                         MinWidth="58"
                         Click="CompanionSendButton_Click"
                         Content="发送" />
-                <Button x:Name="CompanionVoiceButton"
-                        Grid.Column="2"
-                        MinWidth="104"
-                        PointerPressed="CompanionVoiceButton_PointerPressed"
-                        PointerReleased="CompanionVoiceButton_PointerReleased"
-                        PointerCanceled="CompanionVoiceButton_PointerCanceled"
-                        Content="按住 F2 说话" />
             </Grid>
 
             <Expander Grid.Row="4"
                       Grid.ColumnSpan="3"
                       Margin="4,0,4,4"
-                      Header="Live2D 窗口">
+                      HorizontalContentAlignment="Stretch">
+                <Expander.Header>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock VerticalAlignment="Center"
+                                   Text="Live2D 窗口" />
+                        <Button x:Name="CompanionVoiceButton"
+                                Grid.Column="1"
+                                MinWidth="104"
+                                PointerPressed="CompanionVoiceButton_PointerPressed"
+                                PointerReleased="CompanionVoiceButton_PointerReleased"
+                                PointerCanceled="CompanionVoiceButton_PointerCanceled"
+                                Content="按住 F2 说话" />
+                    </Grid>
+                </Expander.Header>
                 <ListView MaxHeight="120"
                           ItemsSource="{x:Bind Live2dWindows}"
                           SelectionMode="None">
