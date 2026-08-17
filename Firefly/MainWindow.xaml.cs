@@ -154,7 +154,7 @@ public sealed partial class MainWindow : Window
     }
 
 
-    private async Task PlayCompanionAudioAsync(string filePath, CancellationToken cancellationToken)
+    private async Task<TimeSpan> PlayCompanionAudioAsync(string filePath, CancellationToken cancellationToken)
     {
         TimeSpan duration = TimeSpan.Zero;
         await RunOnUiAsync(() =>
@@ -166,6 +166,7 @@ public sealed partial class MainWindow : Window
         if (duration <= TimeSpan.Zero)
             throw new InvalidDataException("Generated WAV could not be decoded for lip sync.");
         await Task.Delay(duration + TimeSpan.FromMilliseconds(200), cancellationToken);
+        return duration;
     }
 
 

@@ -11,7 +11,9 @@ namespace Firefly.Companion;
 
 internal sealed record TtsSynthesisResult(
     string FilePath,
-    double TimeToFirstAudioMs,
+    double ResponseHeadersMs,
+    double TimeToFirstResponseByteMs,
+    double TimeToFirstPlayableAudioMs,
     double TotalMs,
     long AudioBytes);
 
@@ -69,6 +71,7 @@ internal sealed class GptSovitsClient : IDisposable
             request,
             HttpCompletionOption.ResponseHeadersRead,
             cancellationToken);
+        double responseHeadersMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         if (!response.IsSuccessStatusCode)
         {
             string error = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -96,14 +99,18 @@ internal sealed class GptSovitsClient : IDisposable
 
         byte[] buffer = new byte[16 * 1024];
         long audioBytes = 0;
-        double firstAudioMs = 0;
+        double firstResponseByteMs = 0;
+        double firstPlayableAudioMs = 0;
+        WavStreamProbe wavProbe = new();
         while (true)
         {
             int read = await input.ReadAsync(buffer, cancellationToken);
             if (read == 0)
                 break;
             if (audioBytes == 0)
-                firstAudioMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                firstResponseByteMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            if (firstPlayableAudioMs == 0 && wavProbe.Observe(audioBytes, buffer.AsSpan(0, read)))
+                firstPlayableAudioMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
             audioBytes += read;
         }
@@ -114,15 +121,70 @@ internal sealed class GptSovitsClient : IDisposable
             File.Delete(outputPath);
             throw new InvalidDataException("GPT-SoVITS returned an empty WAV payload.");
         }
+        if (firstPlayableAudioMs == 0)
+        {
+            output.Close();
+            File.Delete(outputPath);
+            throw new InvalidDataException("GPT-SoVITS returned a WAV header without playable PCM audio.");
+        }
 
         await output.FlushAsync(cancellationToken);
         FinalizeStreamingWavHeader(output, audioBytes);
 
         return new TtsSynthesisResult(
             outputPath,
-            Math.Round(firstAudioMs, 1),
+            Math.Round(responseHeadersMs, 3),
+            Math.Round(firstResponseByteMs, 3),
+            Math.Round(firstPlayableAudioMs, 3),
             Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds, 1),
             audioBytes);
+    }
+
+    private sealed class WavStreamProbe
+    {
+        private readonly MemoryStream _header = new();
+        private long? _pcmStartOffset;
+
+        public bool Observe(long bytesBeforeRead, ReadOnlySpan<byte> bytes)
+        {
+            if (_pcmStartOffset is { } start)
+                return bytesBeforeRead + bytes.Length > start;
+
+            const int maxHeaderBytes = 64 * 1024;
+            int bytesToCopy = (int)Math.Min(bytes.Length, maxHeaderBytes - _header.Length);
+            if (bytesToCopy > 0)
+                _header.Write(bytes[..bytesToCopy]);
+
+            TryFindPcmStartOffset();
+            return _pcmStartOffset is { } pcmStart && bytesBeforeRead + bytes.Length > pcmStart;
+        }
+
+        private void TryFindPcmStartOffset()
+        {
+            ReadOnlySpan<byte> data = _header.GetBuffer().AsSpan(0, checked((int)_header.Length));
+            if (data.Length < 12)
+                return;
+            if (!data[..4].SequenceEqual("RIFF"u8) || !data.Slice(8, 4).SequenceEqual("WAVE"u8))
+                return;
+
+            int offset = 12;
+            while (offset <= data.Length - 8)
+            {
+                ReadOnlySpan<byte> chunkId = data.Slice(offset, 4);
+                uint declaredSize = BitConverter.ToUInt32(data.Slice(offset + 4, 4));
+                int chunkDataStart = offset + 8;
+                if (chunkId.SequenceEqual("data"u8))
+                {
+                    _pcmStartOffset = chunkDataStart;
+                    return;
+                }
+
+                long next = chunkDataStart + (long)declaredSize + (declaredSize & 1);
+                if (next > data.Length || next > 64 * 1024)
+                    return;
+                offset = checked((int)next);
+            }
+        }
     }
 
     private static void FinalizeStreamingWavHeader(FileStream wav, long audioBytes)

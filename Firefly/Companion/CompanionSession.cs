@@ -37,7 +37,7 @@ internal sealed class CompanionSession : IDisposable
         string userText,
         Func<string, Task> onToken,
         Func<string, Task> onStatus,
-        Func<string, CancellationToken, Task> playAudio,
+        Func<string, CancellationToken, Task<TimeSpan>> playAudio,
         CancellationToken cancellationToken)
     {
         if (!await _turnLock.WaitAsync(0, cancellationToken))
@@ -48,10 +48,16 @@ internal sealed class CompanionSession : IDisposable
         try
         {
             List<ChatMessage> messages = [new("system", _systemPrompt), .. _history, new("user", userText)];
+            await TraceAsync(
+                turnId,
+                turnStarted,
+                "CHAT",
+                "user_submit",
+                new Dictionary<string, object?> { ["characters"] = userText.Length });
             await onStatus("正在思考…");
-            await _latencyLogger.WriteAsync(turnId, "LLM", "request", 0);
+            await TraceAsync(turnId, turnStarted, "LLM", "request_start");
 
-            Channel<string> sentenceChannel = Channel.CreateUnbounded<string>(
+            Channel<SpeechSegment> sentenceChannel = Channel.CreateUnbounded<SpeechSegment>(
                 new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
             Task audioWorker = RunAudioPipelineAsync(
                 sentenceChannel.Reader,
@@ -64,28 +70,54 @@ internal sealed class CompanionSession : IDisposable
             StringBuilder reply = new();
             SentenceAccumulator sentenceAccumulator = new();
             bool receivedFirstToken = false;
+            int chunkIndex = 0;
+            int segmentIndex = 0;
             try
             {
                 await foreach (string token in _llmProvider.StreamChatAsync(messages, cancellationToken))
                 {
+                    chunkIndex++;
                     if (!receivedFirstToken)
                     {
                         receivedFirstToken = true;
-                        await _latencyLogger.WriteAsync(
-                            turnId,
-                            "LLM",
-                            "first_token",
-                            Stopwatch.GetElapsedTime(turnStarted).TotalMilliseconds);
+                        await TraceAsync(turnId, turnStarted, "LLM", "first_token");
                     }
                     reply.Append(token);
+                    await TraceAsync(
+                        turnId,
+                        turnStarted,
+                        "LLM",
+                        "chunk_received",
+                        new Dictionary<string, object?>
+                        {
+                            ["chunk"] = chunkIndex,
+                            ["chunk_characters"] = token.Length,
+                            ["total_characters"] = reply.Length
+                        });
                     await onToken(token);
-                    foreach (string sentence in sentenceAccumulator.Push(token))
-                        await sentenceChannel.Writer.WriteAsync(sentence, cancellationToken);
+                    foreach (TextSegment textSegment in sentenceAccumulator.Push(token))
+                    {
+                        segmentIndex++;
+                        await QueueSpeechSegmentAsync(
+                            sentenceChannel.Writer,
+                            new SpeechSegment(segmentIndex, textSegment.Text, textSegment.Boundary),
+                            turnId,
+                            turnStarted,
+                            cancellationToken);
+                    }
                 }
 
-                string? remainder = sentenceAccumulator.Flush();
-                if (!string.IsNullOrWhiteSpace(remainder))
-                    await sentenceChannel.Writer.WriteAsync(remainder, cancellationToken);
+                TextSegment? remainder = sentenceAccumulator.Flush();
+                if (remainder is not null)
+                {
+                    segmentIndex++;
+                    await QueueSpeechSegmentAsync(
+                        sentenceChannel.Writer,
+                        new SpeechSegment(segmentIndex, remainder.Text, remainder.Boundary),
+                        turnId,
+                        turnStarted,
+                        cancellationToken);
+                }
             }
             catch (Exception ex)
             {
@@ -96,11 +128,11 @@ internal sealed class CompanionSession : IDisposable
 
             sentenceChannel.Writer.TryComplete();
 
-            await _latencyLogger.WriteAsync(
+            await TraceAsync(
                 turnId,
+                turnStarted,
                 "LLM",
                 "complete",
-                Stopwatch.GetElapsedTime(turnStarted).TotalMilliseconds,
                 new Dictionary<string, object?> { ["characters"] = reply.Length });
             await audioWorker;
 
@@ -112,6 +144,7 @@ internal sealed class CompanionSession : IDisposable
                 TrimHistory();
             }
             await onStatus("就绪");
+            await TraceAsync(turnId, turnStarted, "CHAT", "turn_complete");
         }
         finally
         {
@@ -120,46 +153,74 @@ internal sealed class CompanionSession : IDisposable
     }
 
     private async Task RunAudioPipelineAsync(
-        ChannelReader<string> sentences,
+        ChannelReader<SpeechSegment> sentences,
         Guid turnId,
         long turnStarted,
         Func<string, Task> onStatus,
-        Func<string, CancellationToken, Task> playAudio,
+        Func<string, CancellationToken, Task<TimeSpan>> playAudio,
         CancellationToken cancellationToken)
     {
-        await foreach (string sentence in sentences.ReadAllAsync(cancellationToken))
+        await foreach (SpeechSegment segment in sentences.ReadAllAsync(cancellationToken))
         {
             string? audioPath = null;
             try
             {
                 await onStatus("正在生成语音…");
+                double ttsRequestAtMs = Stopwatch.GetElapsedTime(turnStarted).TotalMilliseconds;
                 await _latencyLogger.WriteAsync(
                     turnId,
                     "TTS",
-                    "request",
-                    Stopwatch.GetElapsedTime(turnStarted).TotalMilliseconds,
-                    new Dictionary<string, object?> { ["characters"] = sentence.Length });
-                TtsSynthesisResult result = await _ttsClient.SynthesizeAsync(sentence, cancellationToken);
+                    "request_start",
+                    ttsRequestAtMs,
+                    SegmentDetails(segment));
+                TtsSynthesisResult result = await _ttsClient.SynthesizeAsync(segment.Text, cancellationToken);
                 audioPath = result.FilePath;
                 await _latencyLogger.WriteAsync(
                     turnId,
                     "TTS",
-                    "first_audio_received",
-                    Stopwatch.GetElapsedTime(turnStarted).TotalMilliseconds,
+                    "first_audio",
+                    ttsRequestAtMs + result.TimeToFirstPlayableAudioMs,
                     new Dictionary<string, object?>
                     {
-                        ["tts_ttfa_ms"] = result.TimeToFirstAudioMs,
+                        ["segment"] = segment.Index,
+                        ["tts_ttfa_ms"] = result.TimeToFirstPlayableAudioMs,
+                        ["response_headers_ms"] = result.ResponseHeadersMs,
+                        ["first_response_byte_ms"] = result.TimeToFirstResponseByteMs,
                         ["tts_total_ms"] = result.TotalMs,
                         ["audio_bytes"] = result.AudioBytes
                     });
+                await TraceAsync(
+                    turnId,
+                    turnStarted,
+                    "TTS",
+                    "segment_complete",
+                    new Dictionary<string, object?>
+                    {
+                        ["segment"] = segment.Index,
+                        ["tts_total_ms"] = result.TotalMs,
+                        ["audio_bytes"] = result.AudioBytes
+                    });
+                await TraceAsync(turnId, turnStarted, "AUDIO", "enqueue", SegmentDetails(segment));
 
                 await onStatus("流萤正在说话…");
+                double playbackStartAtMs = Stopwatch.GetElapsedTime(turnStarted).TotalMilliseconds;
                 await _latencyLogger.WriteAsync(
                     turnId,
                     "AUDIO",
                     "playback_start",
-                    Stopwatch.GetElapsedTime(turnStarted).TotalMilliseconds);
-                await playAudio(audioPath, cancellationToken);
+                    playbackStartAtMs,
+                    SegmentDetails(segment));
+                TimeSpan duration = await playAudio(audioPath, cancellationToken);
+                await _latencyLogger.WriteAsync(
+                    turnId,
+                    "AUDIO",
+                    "playback_end",
+                    playbackStartAtMs + duration.TotalMilliseconds,
+                    new Dictionary<string, object?>
+                    {
+                        ["segment"] = segment.Index,
+                        ["duration_ms"] = Math.Round(duration.TotalMilliseconds, 3)
+                    });
             }
             catch (OperationCanceledException)
             {
@@ -168,11 +229,11 @@ internal sealed class CompanionSession : IDisposable
             catch (Exception ex)
             {
                 await onStatus($"语音暂不可用：{ex.Message}");
-                await _latencyLogger.WriteAsync(
+                await TraceAsync(
                     turnId,
+                    turnStarted,
                     "TTS",
                     "error",
-                    Stopwatch.GetElapsedTime(turnStarted).TotalMilliseconds,
                     new Dictionary<string, object?> { ["message"] = ex.Message });
             }
             finally
@@ -184,6 +245,42 @@ internal sealed class CompanionSession : IDisposable
             }
         }
     }
+
+    private async Task QueueSpeechSegmentAsync(
+        ChannelWriter<SpeechSegment> writer,
+        SpeechSegment segment,
+        Guid turnId,
+        long turnStarted,
+        CancellationToken cancellationToken)
+    {
+        string eventName = segment.Index == 1
+            ? "first_speakable_segment_ready"
+            : "speakable_segment_ready";
+        await TraceAsync(turnId, turnStarted, "TEXT", eventName, SegmentDetails(segment));
+        await writer.WriteAsync(segment, cancellationToken);
+        await TraceAsync(turnId, turnStarted, "TEXT", "segment_enqueued", SegmentDetails(segment));
+    }
+
+    private Task TraceAsync(
+        Guid turnId,
+        long turnStarted,
+        string stage,
+        string eventName,
+        IReadOnlyDictionary<string, object?>? details = null) =>
+        _latencyLogger.WriteAsync(
+            turnId,
+            stage,
+            eventName,
+            Stopwatch.GetElapsedTime(turnStarted).TotalMilliseconds,
+            details);
+
+    private static IReadOnlyDictionary<string, object?> SegmentDetails(SpeechSegment segment) =>
+        new Dictionary<string, object?>
+        {
+            ["segment"] = segment.Index,
+            ["characters"] = segment.Text.Length,
+            ["boundary"] = segment.Boundary
+        };
 
     private void TrimHistory()
     {
@@ -215,30 +312,42 @@ internal sealed class CompanionSession : IDisposable
         _turnLock.Dispose();
     }
 
+    private sealed record SpeechSegment(int Index, string Text, string Boundary);
+
+    private sealed record TextSegment(string Text, string Boundary);
+
     private sealed class SentenceAccumulator
     {
         private readonly StringBuilder _buffer = new();
 
-        public IEnumerable<string> Push(string token)
+        public IEnumerable<TextSegment> Push(string token)
         {
             foreach (char character in token)
             {
                 _buffer.Append(character);
                 bool hardBoundary = character is '。' or '！' or '？' or '!' or '?' or ';' or '；' or '\n';
                 bool softBoundary = character is '，' or ',' && _buffer.Length >= 18;
-                if (hardBoundary || softBoundary || _buffer.Length >= 42)
+                bool lengthBoundary = _buffer.Length >= 42;
+                if (hardBoundary || softBoundary || lengthBoundary)
                 {
-                    string sentence = Take();
-                    if (sentence.Length > 0)
-                        yield return sentence;
+                    string value = Take();
+                    if (value.Length > 0)
+                    {
+                        string boundary = hardBoundary
+                            ? "strong"
+                            : softBoundary
+                                ? "soft"
+                                : "length";
+                        yield return new TextSegment(value, boundary);
+                    }
                 }
             }
         }
 
-        public string? Flush()
+        public TextSegment? Flush()
         {
             string value = Take();
-            return value.Length == 0 ? null : value;
+            return value.Length == 0 ? null : new TextSegment(value, "end_of_response");
         }
 
         private string Take()

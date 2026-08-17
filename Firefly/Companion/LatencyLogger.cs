@@ -11,6 +11,7 @@ internal sealed class LatencyLogger
 {
     private readonly string _path;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private long _sequence;
 
     public LatencyLogger(string rootDirectory)
     {
@@ -26,12 +27,14 @@ internal sealed class LatencyLogger
     {
         var row = new
         {
+            sequence = Interlocked.Increment(ref _sequence),
             timestamp = DateTimeOffset.Now,
+            timestamp_utc = DateTimeOffset.UtcNow,
             session_id = AppSetting.SessionId,
             turn_id = turnId,
             stage,
             event_name = eventName,
-            elapsed_ms = Math.Round(elapsedMs, 1),
+            elapsed_ms = Math.Round(elapsedMs, 3),
             details
         };
 
