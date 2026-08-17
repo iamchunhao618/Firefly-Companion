@@ -26,6 +26,8 @@ Memory:
 
 - fast-model schema-v2 extraction with deterministic fallback and code-level
   grounding/question validation;
+- optional advanced-model escalation only after fast-model failure on complex
+  multi-clause or correction statements;
 - canonical predicates and normalized fact slots;
 - active/superseded version history with duplicate refresh;
 - configurable OpenAI-compatible semantic embeddings with a five-minute

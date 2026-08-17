@@ -13,16 +13,35 @@ namespace Firefly.Companion.LLM;
 
 internal sealed class OpenAICompatibleProvider : ILLMProvider, IDisposable
 {
-    private readonly CompanionSettings _settings;
+    private readonly string _apiKey;
+    private readonly string _model;
+    private readonly double _temperature;
     private readonly HttpClient _httpClient;
     private readonly Uri _chatCompletionsUri;
 
     public OpenAICompatibleProvider(CompanionSettings settings, HttpMessageHandler? handler = null)
+        : this(
+            settings.FastLlmBaseUrl,
+            settings.FastLlmApiKey,
+            settings.FastLlmModel,
+            settings.Temperature,
+            handler)
     {
-        _settings = settings;
+    }
+
+    public OpenAICompatibleProvider(
+        string baseUrl,
+        string apiKey,
+        string model,
+        double temperature,
+        HttpMessageHandler? handler = null)
+    {
+        _apiKey = apiKey;
+        _model = model;
+        _temperature = temperature;
         _httpClient = handler is null ? new HttpClient() : new HttpClient(handler);
         _httpClient.Timeout = Timeout.InfiniteTimeSpan;
-        _chatCompletionsUri = BuildChatCompletionsUri(settings.FastLlmBaseUrl);
+        _chatCompletionsUri = BuildChatCompletionsUri(baseUrl);
     }
 
     public async IAsyncEnumerable<string> StreamChatAsync(
@@ -31,13 +50,13 @@ internal sealed class OpenAICompatibleProvider : ILLMProvider, IDisposable
     {
         var payload = new
         {
-            model = _settings.FastLlmModel,
+            model = _model,
             messages = messages.Select(message => new
             {
                 role = message.Role,
                 content = message.Content
             }),
-            temperature = _settings.Temperature,
+            temperature = _temperature,
             stream = true
         };
 
@@ -48,11 +67,11 @@ internal sealed class OpenAICompatibleProvider : ILLMProvider, IDisposable
                 Encoding.UTF8,
                 "application/json")
         };
-        if (!string.IsNullOrWhiteSpace(_settings.FastLlmApiKey))
+        if (!string.IsNullOrWhiteSpace(_apiKey))
         {
             request.Headers.Authorization = new AuthenticationHeaderValue(
                 "Bearer",
-                _settings.FastLlmApiKey);
+                _apiKey);
         }
 
         using HttpResponseMessage response = await _httpClient.SendAsync(

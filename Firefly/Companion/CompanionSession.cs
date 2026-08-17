@@ -19,6 +19,7 @@ internal sealed class CompanionSession : IDisposable
     private static readonly TimeSpan NaturalSegmentPause = TimeSpan.FromMilliseconds(120);
     private readonly CompanionSettings _settings;
     private readonly ILLMProvider _llmProvider;
+    private readonly ILLMProvider? _advancedMemoryProvider;
     private readonly GptSovitsClient _ttsClient;
     private readonly LatencyLogger _latencyLogger;
     private readonly LongTermMemoryStore _memoryStore;
@@ -61,13 +62,23 @@ internal sealed class CompanionSession : IDisposable
             settings.LongTermMemoryDatabasePath,
             embeddingProvider,
             diagnostics: _memoryDiagnostics);
+        if (settings.IsAdvancedLlmConfigured)
+        {
+            _advancedMemoryProvider = new OpenAICompatibleProvider(
+                settings.AdvancedLlmBaseUrl,
+                settings.AdvancedLlmApiKey,
+                settings.AdvancedLlmModel,
+                Math.Min(settings.Temperature, 0.3));
+        }
         _memoryWriter = new MemoryWriter(
             _memoryStore,
             settings.MemoryWriteIntervalTurns,
             new LlmMemoryExtractionProvider(
                 llmProvider,
                 settings.FastLlmModel,
-                new RuleBasedMemoryExtractionProvider()),
+                new RuleBasedMemoryExtractionProvider(),
+                _advancedMemoryProvider,
+                settings.AdvancedLlmModel),
             _memoryDiagnostics);
         _avatarIntentPlanner = settings.AvatarLlmPlannerEnabled
             ? new LlmAvatarIntentPlanner(llmProvider)
@@ -754,6 +765,8 @@ internal sealed class CompanionSession : IDisposable
         _lifetimeCancellation.Cancel();
         if (_llmProvider is IDisposable disposableProvider)
             disposableProvider.Dispose();
+        if (_advancedMemoryProvider is IDisposable advancedDisposable)
+            advancedDisposable.Dispose();
         _ttsClient.Dispose();
         _memoryStore.Dispose();
         _memoryDiagnostics.Dispose();

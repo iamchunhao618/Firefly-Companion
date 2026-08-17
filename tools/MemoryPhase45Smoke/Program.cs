@@ -162,6 +162,25 @@ static async Task VerifyLlmExtractionRoutingAsync(string root)
     MemoryWriteResult fallback = await WriteAsync(fallbackWriter, llmStore, "我喜欢喝乌龙茶。");
     Assert(fallback.SemanticWrites == 1 && fallback.ExtractionProvider == "local_rule_fallback",
         "Malformed model output must fall back to deterministic extraction.");
+
+    const string advancedJson = """
+        {"schema_version":2,"episodic":[],"semantic":[{"subject":"user","predicate":"preferred_drink","object":"美式咖啡","confidence":0.97,"importance":0.8,"normalized_key":"user|preferred_drink","status":"active"}]}
+        """;
+    MemoryWriter advancedWriter = new(
+        llmStore,
+        1,
+        new LlmMemoryExtractionProvider(
+            new FixedLlmProvider("not-json"),
+            "fast-test-model",
+            new RuleBasedMemoryExtractionProvider(),
+            new FixedLlmProvider(advancedJson),
+            "advanced-test-model"));
+    MemoryWriteResult advanced = await WriteAsync(
+        advancedWriter,
+        llmStore,
+        "我以前喜欢喝拿铁，不过现在改成美式咖啡。");
+    Assert(advanced.SemanticWrites == 1 && advanced.ExtractionProvider == "advanced_llm",
+        "Only a complex message with failed fast extraction should escalate to the advanced model.");
 }
 
 sealed class UnsafeQuestionExtractor : IMemoryExtractionProvider

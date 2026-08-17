@@ -6,7 +6,10 @@ The configured fast dialogue model is now the primary memory candidate
 extractor. It receives the current user message, up to eight recent conversation
 items, and a bounded list of known active facts as untrusted data. It must return
 strict schema v2 JSON. Invalid JSON, transport failures, and oversized responses
-fall back to deterministic Chinese rules.
+fall back to deterministic Chinese rules. If `ADVANCED_LLM_*` is configured,
+the advanced model is consulted only when the fast model failed and the source
+message is structurally complex (multi-clause correction/negation or unusually
+long); ordinary writes never consume the advanced model.
 
 Persistence never trusts either extractor. Code validation requires:
 

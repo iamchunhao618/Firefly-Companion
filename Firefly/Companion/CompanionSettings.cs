@@ -10,6 +10,9 @@ internal sealed record CompanionSettings
     public required string FastLlmBaseUrl { get; init; }
     public required string FastLlmApiKey { get; init; }
     public required string FastLlmModel { get; init; }
+    public required string AdvancedLlmBaseUrl { get; init; }
+    public required string AdvancedLlmApiKey { get; init; }
+    public required string AdvancedLlmModel { get; init; }
     public required string GptSovitsUrl { get; init; }
     public required string GptSovitsRefAudio { get; init; }
     public required string GptSovitsPromptText { get; init; }
@@ -41,6 +44,10 @@ internal sealed record CompanionSettings
     public bool IsMemoryEmbeddingConfigured =>
         !string.IsNullOrWhiteSpace(MemoryEmbeddingBaseUrl) &&
         !string.IsNullOrWhiteSpace(MemoryEmbeddingModel);
+
+    public bool IsAdvancedLlmConfigured =>
+        !string.IsNullOrWhiteSpace(AdvancedLlmBaseUrl) &&
+        !string.IsNullOrWhiteSpace(AdvancedLlmModel);
 
     public static CompanionSettings Load()
     {
@@ -74,6 +81,9 @@ internal sealed record CompanionSettings
             FastLlmBaseUrl = Get("FAST_LLM_BASE_URL"),
             FastLlmApiKey = Get("FAST_LLM_API_KEY"),
             FastLlmModel = Get("FAST_LLM_MODEL"),
+            AdvancedLlmBaseUrl = Get("ADVANCED_LLM_BASE_URL"),
+            AdvancedLlmApiKey = Get("ADVANCED_LLM_API_KEY"),
+            AdvancedLlmModel = Get("ADVANCED_LLM_MODEL"),
             GptSovitsUrl = Get("GPT_SOVITS_URL", "http://127.0.0.1:9880"),
             GptSovitsRefAudio = Resolve(Get(
                 "GPT_SOVITS_REF_AUDIO",
