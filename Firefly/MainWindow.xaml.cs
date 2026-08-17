@@ -3,6 +3,7 @@ using CommunityToolkit.Mvvm.Input;
 using Firefly.Companion;
 using Firefly.Companion.Avatar;
 using Firefly.Companion.LLM;
+using Firefly.Companion.Voice;
 using Live2DCSharpSDK.WinUI.LApp;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
@@ -32,6 +33,7 @@ public sealed partial class MainWindow : Window
 
     private CompanionSession? _companionSession;
     private AvatarController? _avatarController;
+    private VoiceInputController? _voiceInputController;
     private CancellationTokenSource? _companionTurnCancellation;
 
     public ObservableCollection<CompanionMessageViewModel> CompanionMessages { get; } = [];
@@ -63,6 +65,7 @@ public sealed partial class MainWindow : Window
     {
         try
         {
+            CompanionVoiceButton.IsEnabled = false;
             CompanionSettings settings = CompanionSettings.Load();
             if (!settings.IsLlmConfigured)
             {
@@ -88,6 +91,19 @@ public sealed partial class MainWindow : Window
                         DispatcherQueue.TryEnqueue(() => action());
                 });
             _companionSession = new CompanionSession(settings, provider, ttsClient, latencyLogger);
+            if (settings.VoiceInputEnabled)
+            {
+                try
+                {
+                    _voiceInputController = new VoiceInputController(settings, latencyLogger);
+                }
+                catch (Exception ex)
+                {
+                    // Voice input is optional; an invalid local endpoint must not disable text chat.
+                    Debug.WriteLine($"Voice input is disabled: {ex.Message}");
+                }
+            }
+            CompanionVoiceButton.IsEnabled = _voiceInputController is not null;
             CompanionMessages.Add(new CompanionMessageViewModel("流萤", "我在。想聊点什么？"));
             CompanionStatusText.Text = "就绪";
             _ = WarmupCompanionAudioAsync(_companionSession);
@@ -123,6 +139,13 @@ public sealed partial class MainWindow : Window
 
     private async void CompanionInput_KeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (e.Key == Windows.System.VirtualKey.F2)
+        {
+            e.Handled = true;
+            await StartPushToTalkAsync();
+            return;
+        }
+
         if (e.Key == Windows.System.VirtualKey.Enter)
         {
             e.Handled = true;
@@ -131,16 +154,20 @@ public sealed partial class MainWindow : Window
     }
 
 
-    private async Task SendCompanionMessageAsync()
+    private async Task SendCompanionMessageAsync(
+        string? suppliedText = null,
+        Guid? traceTurnId = null,
+        long? traceStartedTimestamp = null)
     {
         if (_companionSession is null || !CompanionSendButton.IsEnabled)
             return;
 
-        string userText = CompanionInput.Text.Trim();
+        string userText = (suppliedText ?? CompanionInput.Text).Trim();
         if (userText.Length == 0)
             return;
 
-        CompanionInput.Text = "";
+        if (suppliedText is null)
+            CompanionInput.Text = "";
         CompanionSendButton.IsEnabled = false;
         CompanionInput.IsEnabled = false;
         CompanionMessages.Add(new CompanionMessageViewModel("你", userText));
@@ -165,7 +192,9 @@ public sealed partial class MainWindow : Window
                 behavior => RunOnUiAsync(() => _avatarController?.BeginSpeech(behavior)),
                 () => RunOnUiAsync(() => _avatarController?.EndSpeech()),
                 PlayCompanionAudioAsync,
-                _companionTurnCancellation.Token);
+                _companionTurnCancellation.Token,
+                traceTurnId,
+                traceStartedTimestamp);
         }
         catch (OperationCanceledException)
         {
@@ -227,6 +256,72 @@ public sealed partial class MainWindow : Window
         return completion.Task;
     }
 
+    private async Task StartPushToTalkAsync()
+    {
+        if (_voiceInputController is null || _companionSession is null)
+        {
+            CompanionStatusText.Text = "语音输入未启用，请检查 .env 中的 Whisper 配置。";
+            return;
+        }
+        if (!CompanionInput.IsEnabled)
+        {
+            CompanionStatusText.Text = "流萤正在回答，稍后再开始语音输入。";
+            return;
+        }
+
+        try
+        {
+            if (await _voiceInputController.StartAsync(status => RunOnUiAsync(() => CompanionStatusText.Text = status)))
+                CompanionVoiceButton.Content = "正在录音…";
+        }
+        catch (Exception ex)
+        {
+            CompanionStatusText.Text = $"无法开始录音：{ex.Message}";
+            Debug.WriteLine(ex);
+        }
+    }
+
+    private async Task StopPushToTalkAsync()
+    {
+        if (_voiceInputController is null || !_voiceInputController.IsRecording)
+            return;
+
+        CompanionVoiceButton.Content = "按住 F2 说话";
+        try
+        {
+            await _voiceInputController.StopAndTranscribeAsync(
+                (text, turnId, turnStarted) => SendCompanionMessageAsync(text, turnId, turnStarted),
+                status => RunOnUiAsync(() => CompanionStatusText.Text = status),
+                CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            CompanionStatusText.Text = $"语音输入失败：{ex.Message}";
+            Debug.WriteLine(ex);
+        }
+    }
+
+    private async void CompanionVoiceButton_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        e.Handled = true;
+        CompanionVoiceButton.CapturePointer(e.Pointer);
+        await StartPushToTalkAsync();
+    }
+
+    private async void CompanionVoiceButton_PointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        e.Handled = true;
+        CompanionVoiceButton.ReleasePointerCapture(e.Pointer);
+        await StopPushToTalkAsync();
+    }
+
+    private async void CompanionVoiceButton_PointerCanceled(object sender, PointerRoutedEventArgs e)
+    {
+        e.Handled = true;
+        CompanionVoiceButton.ReleasePointerCapture(e.Pointer);
+        await StopPushToTalkAsync();
+    }
+
 
 
     #region Window Method
@@ -241,6 +336,7 @@ public sealed partial class MainWindow : Window
         AppWindow.Closing += AppWindow_Closing;
         Live2dWindows.CollectionChanged += Live2dWindows_CollectionChanged;
         Content.KeyDown += Content_KeyDown;
+        Content.KeyUp += Content_KeyUp;
         AppWindow.TitleBar.SetDragRectangles([new RectInt32(0, 0, 100000, (int)(48 * UIScale))]);
         var flag = User32.GetWindowLongPtr(WindowHandle, User32.WindowLongFlags.GWL_STYLE);
         flag &= ~(nint)User32.WindowStyles.WS_MAXIMIZEBOX;
@@ -272,10 +368,24 @@ public sealed partial class MainWindow : Window
 
     private void Content_KeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (e.Key == Windows.System.VirtualKey.F2)
+        {
+            e.Handled = true;
+            _ = StartPushToTalkAsync();
+            return;
+        }
         if (e.Key is Windows.System.VirtualKey.Escape)
         {
             Hide();
         }
+    }
+
+    private void Content_KeyUp(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != Windows.System.VirtualKey.F2)
+            return;
+        e.Handled = true;
+        _ = StopPushToTalkAsync();
     }
 
 

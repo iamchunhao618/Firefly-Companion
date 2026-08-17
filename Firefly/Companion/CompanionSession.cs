@@ -52,13 +52,15 @@ internal sealed class CompanionSession : IDisposable
         Func<AvatarBehavior, Task> onAvatarBehavior,
         Func<Task> onAvatarSpeechEnd,
         Func<StreamingPcmBuffer, CancellationToken, Task<TimeSpan>> playAudio,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid? traceTurnId = null,
+        long? traceStartedTimestamp = null)
     {
         if (!await _turnLock.WaitAsync(0, cancellationToken))
             throw new InvalidOperationException("A companion turn is already running.");
 
-        Guid turnId = Guid.CreateVersion7();
-        long turnStarted = Stopwatch.GetTimestamp();
+        Guid turnId = traceTurnId ?? Guid.CreateVersion7();
+        long turnStarted = traceStartedTimestamp ?? Stopwatch.GetTimestamp();
         try
         {
             PersistedMessage? persistedUserMessage = null;

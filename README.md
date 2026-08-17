@@ -28,6 +28,7 @@ AI Companion 的本地环境与阶段验收记录见：
 
 - [Phase 0 baseline](./docs/phase-0-baseline.md)
 - [Phase 1：文字对话与流萤语音 MVP](./docs/phase-1-text-voice-mvp.md)
+- [Phase 4：按住说话、Whisper 与一键启动](./docs/phase-4-voice-input-launcher.md)
 
 
 ## 非商用声明

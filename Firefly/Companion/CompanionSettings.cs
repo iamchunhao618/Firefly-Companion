@@ -18,10 +18,15 @@ internal sealed record CompanionSettings
     public required string AudioOutputDirectory { get; init; }
     public required string LongTermMemoryDatabasePath { get; init; }
     public required string EmotionMapPath { get; init; }
+    public required string WhisperUrl { get; init; }
+    public required string WhisperLanguage { get; init; }
     public int HistoryMessageLimit { get; init; }
     public int MemoryWriteIntervalTurns { get; init; }
     public int MemoryRetrievalLimit { get; init; }
     public bool AvatarLlmPlannerEnabled { get; init; }
+    public bool VoiceInputEnabled { get; init; }
+    public int WhisperMinimumRecordingMilliseconds { get; init; }
+    public int WhisperTimeoutSeconds { get; init; }
     public int TtsStreamingMode { get; init; }
     public double Temperature { get; init; }
 
@@ -73,10 +78,15 @@ internal sealed record CompanionSettings
             AudioOutputDirectory = Resolve(Get("TTS_OUTPUT_DIR", "artifacts/audio")),
             LongTermMemoryDatabasePath = Resolve(Get("LONG_TERM_MEMORY_DB", "data/firefly-memory.sqlite3")),
             EmotionMapPath = Resolve(Get("EMOTION_MAP_CONFIG", "config/emotion_map.yaml")),
+            WhisperUrl = Get("WHISPER_URL", "http://127.0.0.1:10300"),
+            WhisperLanguage = Get("WHISPER_LANGUAGE", "zh"),
             HistoryMessageLimit = ParseInt(Get("WORKING_MEMORY_MESSAGES"), 30, 2, 100),
             MemoryWriteIntervalTurns = ParseInt(Get("MEMORY_WRITE_INTERVAL_TURNS"), 3, 1, 20),
             MemoryRetrievalLimit = ParseInt(Get("MEMORY_RETRIEVAL_LIMIT"), 6, 1, 12),
             AvatarLlmPlannerEnabled = ParseBool(Get("AVATAR_LLM_PLANNER_ENABLED", "true"), true),
+            VoiceInputEnabled = ParseBool(Get("VOICE_INPUT_ENABLED", "true"), true),
+            WhisperMinimumRecordingMilliseconds = ParseInt(Get("WHISPER_MIN_RECORDING_MS"), 350, 150, 5_000),
+            WhisperTimeoutSeconds = ParseInt(Get("WHISPER_TIMEOUT_SECONDS"), 90, 10, 300),
             TtsStreamingMode = ParseInt(Get("GPT_SOVITS_STREAMING_MODE"), 1, 0, 3),
             Temperature = ParseDouble(Get("FAST_LLM_TEMPERATURE"), 0.8, 0, 2)
         };

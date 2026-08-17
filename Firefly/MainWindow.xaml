@@ -197,6 +197,7 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <TextBox x:Name="CompanionInput"
                          MinHeight="40"
@@ -208,6 +209,13 @@
                         MinWidth="58"
                         Click="CompanionSendButton_Click"
                         Content="发送" />
+                <Button x:Name="CompanionVoiceButton"
+                        Grid.Column="2"
+                        MinWidth="104"
+                        PointerPressed="CompanionVoiceButton_PointerPressed"
+                        PointerReleased="CompanionVoiceButton_PointerReleased"
+                        PointerCanceled="CompanionVoiceButton_PointerCanceled"
+                        Content="按住 F2 说话" />
             </Grid>
 
             <Expander Grid.Row="4"
