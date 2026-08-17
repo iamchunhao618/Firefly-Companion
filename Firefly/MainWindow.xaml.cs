@@ -1,5 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Firefly.Companion;
+using Firefly.Companion.LLM;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -16,6 +18,8 @@ using System.Timers;
 using Vanara.PInvoke;
 using Windows.Graphics;
 using WinRT.Interop;
+using CancellationToken = System.Threading.CancellationToken;
+using CancellationTokenSource = System.Threading.CancellationTokenSource;
 
 
 namespace Firefly;
@@ -23,6 +27,11 @@ namespace Firefly;
 [ObservableObject]
 public sealed partial class MainWindow : Window
 {
+
+    private CompanionSession? _companionSession;
+    private CancellationTokenSource? _companionTurnCancellation;
+
+    public ObservableCollection<CompanionMessageViewModel> CompanionMessages { get; } = [];
 
 
     public string AppVersion => AppSetting.AppVersion;
@@ -41,8 +50,150 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         InitializeMainWindow();
+        InitializeCompanion();
         windowSubclassProc = new(WindowSubclassProc);
         ComCtl32.SetWindowSubclass(WindowHandle, windowSubclassProc, 1001, IntPtr.Zero);
+    }
+
+
+    private void InitializeCompanion()
+    {
+        try
+        {
+            CompanionSettings settings = CompanionSettings.Load();
+            if (!settings.IsLlmConfigured)
+            {
+                CompanionSendButton.IsEnabled = false;
+                CompanionStatusText.Text = "请在 .env 中配置 FAST_LLM_BASE_URL 和 FAST_LLM_MODEL";
+                return;
+            }
+
+            var provider = new OpenAICompatibleProvider(settings);
+            var ttsClient = new GptSovitsClient(settings);
+            var latencyLogger = new LatencyLogger(Environment.CurrentDirectory);
+            _companionSession = new CompanionSession(settings, provider, ttsClient, latencyLogger);
+            CompanionMessages.Add(new CompanionMessageViewModel("流萤", "我在。想聊点什么？"));
+            CompanionStatusText.Text = "就绪";
+        }
+        catch (Exception ex)
+        {
+            CompanionSendButton.IsEnabled = false;
+            CompanionStatusText.Text = $"AI Companion 初始化失败：{ex.Message}";
+            Debug.WriteLine(ex);
+        }
+    }
+
+
+    private async void CompanionSendButton_Click(object sender, RoutedEventArgs e)
+    {
+        await SendCompanionMessageAsync();
+    }
+
+
+    private async void CompanionInput_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == Windows.System.VirtualKey.Enter)
+        {
+            e.Handled = true;
+            await SendCompanionMessageAsync();
+        }
+    }
+
+
+    private async Task SendCompanionMessageAsync()
+    {
+        if (_companionSession is null || !CompanionSendButton.IsEnabled)
+            return;
+
+        string userText = CompanionInput.Text.Trim();
+        if (userText.Length == 0)
+            return;
+
+        CompanionInput.Text = "";
+        CompanionSendButton.IsEnabled = false;
+        CompanionInput.IsEnabled = false;
+        CompanionMessages.Add(new CompanionMessageViewModel("你", userText));
+        CompanionMessageViewModel assistantMessage = new("流萤", "");
+        CompanionMessages.Add(assistantMessage);
+        CompanionMessageList.ScrollIntoView(assistantMessage);
+
+        _companionTurnCancellation?.Cancel();
+        _companionTurnCancellation?.Dispose();
+        _companionTurnCancellation = new CancellationTokenSource();
+
+        try
+        {
+            await _companionSession.SendAsync(
+                userText,
+                token => RunOnUiAsync(() =>
+                {
+                    assistantMessage.Append(token);
+                    CompanionMessageList.ScrollIntoView(assistantMessage);
+                }),
+                status => RunOnUiAsync(() => CompanionStatusText.Text = status),
+                PlayCompanionAudioAsync,
+                _companionTurnCancellation.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            CompanionStatusText.Text = "已取消";
+        }
+        catch (Exception ex)
+        {
+            if (assistantMessage.Content.Length == 0)
+                assistantMessage.Content = $"暂时没能回答：{ex.Message}";
+            CompanionStatusText.Text = "对话失败，请检查 .env 和服务状态";
+            Debug.WriteLine(ex);
+        }
+        finally
+        {
+            CompanionInput.IsEnabled = true;
+            CompanionSendButton.IsEnabled = _companionSession is not null;
+            CompanionInput.Focus(FocusState.Programmatic);
+        }
+    }
+
+
+    private async Task PlayCompanionAudioAsync(string filePath, CancellationToken cancellationToken)
+    {
+        TimeSpan duration = TimeSpan.Zero;
+        await RunOnUiAsync(() =>
+        {
+            if (live2dPanel.LApp.Live2dManager.GetModelNum() == 0)
+                throw new InvalidOperationException("Live2D model is not loaded.");
+            duration = live2dPanel.LApp.Live2dManager.GetModel(0).PlayVoice(filePath);
+        });
+        if (duration <= TimeSpan.Zero)
+            throw new InvalidDataException("Generated WAV could not be decoded for lip sync.");
+        await Task.Delay(duration + TimeSpan.FromMilliseconds(200), cancellationToken);
+    }
+
+
+    private Task RunOnUiAsync(Action action)
+    {
+        if (DispatcherQueue.HasThreadAccess)
+        {
+            action();
+            return Task.CompletedTask;
+        }
+
+        TaskCompletionSource<bool> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!DispatcherQueue.TryEnqueue(() =>
+        {
+            try
+            {
+                action();
+                completion.SetResult(true);
+            }
+            catch (Exception ex)
+            {
+                completion.SetException(ex);
+            }
+        }))
+        {
+            completion.SetException(new InvalidOperationException("The Firefly UI dispatcher is unavailable."));
+        }
+        return completion.Task;
     }
 
 

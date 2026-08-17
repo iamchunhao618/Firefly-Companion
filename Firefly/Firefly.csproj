@@ -42,6 +42,10 @@
 			<Link>model\%(RecursiveDir)%(Filename)%(Extension)</Link>
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</Content>
+		<Content Include="..\config\character.yaml">
+			<Link>config\character.yaml</Link>
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+		</Content>
 	</ItemGroup>
 
 	<Target Name="RemoveDlls" AfterTargets="Publish">

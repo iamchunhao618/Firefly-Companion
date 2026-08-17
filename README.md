@@ -24,6 +24,11 @@ Live2D 模型来源：[bilibili@是依七哒](https://space.bilibili.com/4576834
 1. 下载 [Live2D Cubism SDK for Native](https://www.live2d.com/sdk/about/)
 2. 将 SDK 中的 `Live2DCubismCore.dll` 放到 `Live2DCSharpSDK/Live2DCSharpSDK.Framework/` 文件夹中
 
+AI Companion 的本地环境与阶段验收记录见：
+
+- [Phase 0 baseline](./docs/phase-0-baseline.md)
+- [Phase 1：文字对话与流萤语音 MVP](./docs/phase-1-text-voice-mvp.md)
+
 
 ## 非商用声明
 

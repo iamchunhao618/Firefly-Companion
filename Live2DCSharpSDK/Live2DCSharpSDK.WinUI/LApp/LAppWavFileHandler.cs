@@ -27,6 +27,11 @@ public sealed class LAppWavFileHandler : IDisposable
     /// <summary>最近一次测量的 RMS 値（口型同步用）</summary>
     public float GetRms() => _lastRms;
 
+    /// <summary>当前已加载音频的时长。</summary>
+    public TimeSpan Duration => _pcmData is null || _sampleRate <= 0
+        ? TimeSpan.Zero
+        : TimeSpan.FromSeconds(_pcmData.Length / (double)_sampleRate);
+
     /// <summary>
     /// 每帧调用。更新 RMS 値。
     /// </summary>

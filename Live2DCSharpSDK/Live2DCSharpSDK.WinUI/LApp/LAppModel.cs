@@ -118,6 +118,8 @@ public class LAppModel : CubismUserModel
     /// </summary>
     private readonly LAppWavFileHandler _wavFileHandler = new();
 
+    private readonly float _lipSyncGain;
+
     private readonly LAppDelegate _lapp;
 
     private readonly Random _random = new();
@@ -155,6 +157,7 @@ public class LAppModel : CubismUserModel
         {
             _dragManager.SmoothTime = smoothTime.Value;
         }
+        _lipSyncGain = Math.Max(0, _modelSetting.Controllers?.LipSync?.Gain ?? 5.0f);
 
         Updating = true;
         Initialized = false;
@@ -249,6 +252,10 @@ public class LAppModel : CubismUserModel
                     _lipSyncIds.AddRange(item.Ids);
                 }
             }
+        }
+        if (_lipSyncIds.Count == 0 && Model.ParameterIds.Contains(CubismDefaultParameterId.ParamMouthOpenY))
+        {
+            _lipSyncIds.Add(CubismFramework.CubismIdManager.GetId(CubismDefaultParameterId.ParamMouthOpenY));
         }
 
         //Layout
@@ -457,7 +464,7 @@ public class LAppModel : CubismUserModel
         if (_lipSync)
         {
             _wavFileHandler.Update(deltaTimeSeconds);
-            float value = _wavFileHandler.GetRms();
+            float value = Math.Clamp(_wavFileHandler.GetRms() * _lipSyncGain, 0f, 1f);
 
             for (int i = 0; i < _lipSyncIds.Count; ++i)
             {
@@ -469,6 +476,15 @@ public class LAppModel : CubismUserModel
         _pose?.UpdateParameters(Model, deltaTimeSeconds);
 
         Model.Update();
+    }
+
+    /// <summary>
+    /// 播放外部 WAV，并让现有的每帧 RMS 口型同步逻辑读取同一份 PCM。
+    /// </summary>
+    public TimeSpan PlayVoice(string filePath)
+    {
+        _wavFileHandler.Start(filePath);
+        return _wavFileHandler.Duration;
     }
 
     /// <summary>

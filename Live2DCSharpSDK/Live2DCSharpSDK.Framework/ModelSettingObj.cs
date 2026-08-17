@@ -70,7 +70,13 @@ public record ModelSettingObj
             public bool Enabled { get; set; }
         }
 
+        public record LipSyncConfig
+        {
+            public float Gain { get; set; } = 5.0f;
+        }
+
         public MouseTrackingConfig? MouseTracking { get; set; }
+        public LipSyncConfig? LipSync { get; set; }
     }
 
     public FileReference FileReferences { get; set; }
