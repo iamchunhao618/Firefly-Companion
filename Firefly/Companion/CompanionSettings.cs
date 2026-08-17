@@ -16,7 +16,10 @@ internal sealed record CompanionSettings
     public required string GptSovitsPromptLang { get; init; }
     public required string CharacterConfigPath { get; init; }
     public required string AudioOutputDirectory { get; init; }
+    public required string LongTermMemoryDatabasePath { get; init; }
     public int HistoryMessageLimit { get; init; }
+    public int MemoryWriteIntervalTurns { get; init; }
+    public int MemoryRetrievalLimit { get; init; }
     public int TtsStreamingMode { get; init; }
     public double Temperature { get; init; }
 
@@ -66,7 +69,10 @@ internal sealed record CompanionSettings
             GptSovitsPromptLang = Get("GPT_SOVITS_PROMPT_LANG", "zh"),
             CharacterConfigPath = Resolve(Get("CHARACTER_CONFIG", "config/character.yaml")),
             AudioOutputDirectory = Resolve(Get("TTS_OUTPUT_DIR", "artifacts/audio")),
+            LongTermMemoryDatabasePath = Resolve(Get("LONG_TERM_MEMORY_DB", "data/firefly-memory.sqlite3")),
             HistoryMessageLimit = ParseInt(Get("WORKING_MEMORY_MESSAGES"), 30, 2, 100),
+            MemoryWriteIntervalTurns = ParseInt(Get("MEMORY_WRITE_INTERVAL_TURNS"), 3, 1, 20),
+            MemoryRetrievalLimit = ParseInt(Get("MEMORY_RETRIEVAL_LIMIT"), 6, 1, 12),
             TtsStreamingMode = ParseInt(Get("GPT_SOVITS_STREAMING_MODE"), 1, 0, 3),
             Temperature = ParseDouble(Get("FAST_LLM_TEMPERATURE"), 0.8, 0, 2)
         };

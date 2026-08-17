@@ -26,10 +26,20 @@ class Handler(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(length) or b"{}")
         messages = request.get("messages", [])
         user_turns = sum(message.get("role") == "user" for message in messages)
-        reply = (
-            "你来啦。Phase 1 的文字、流式回答、流萤语音和嘴型已经接通了。"
-            f"这是当前会话里的第 {user_turns} 次提问。"
+        last_user = next(
+            (message.get("content", "") for message in reversed(messages) if message.get("role") == "user"),
+            "",
         )
+        all_context = "\n".join(str(message.get("content", "")) for message in messages)
+        if "你还记得我最近在做什么项目" in last_user and "STM 压电马达项目" in all_context:
+            reply = "记得，你最近正在做一个 STM 压电马达项目。"
+        elif "你还记得我最近在做什么项目" in last_user:
+            reply = "我还没有可靠的长期记忆可以确认这个项目。"
+        else:
+            reply = (
+                "你来啦。Phase 1 的文字、流式回答、流萤语音和嘴型已经接通了。"
+                f"这是当前会话里的第 {user_turns} 次提问。"
+            )
 
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")

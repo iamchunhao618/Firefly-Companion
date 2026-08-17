@@ -1,4 +1,5 @@
 using Firefly.Companion.LLM;
+using Firefly.Companion.Memory;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -18,6 +19,8 @@ internal sealed class CompanionSession : IDisposable
     private readonly ILLMProvider _llmProvider;
     private readonly GptSovitsClient _ttsClient;
     private readonly LatencyLogger _latencyLogger;
+    private readonly LongTermMemoryStore _memoryStore;
+    private readonly MemoryWriter _memoryWriter;
     private readonly List<ChatMessage> _history = [];
     private readonly SemaphoreSlim _turnLock = new(1, 1);
     private readonly string _systemPrompt;
@@ -32,6 +35,8 @@ internal sealed class CompanionSession : IDisposable
         _llmProvider = llmProvider;
         _ttsClient = ttsClient;
         _latencyLogger = latencyLogger;
+        _memoryStore = new LongTermMemoryStore(settings.LongTermMemoryDatabasePath);
+        _memoryWriter = new MemoryWriter(_memoryStore, settings.MemoryWriteIntervalTurns);
         _systemPrompt = LoadSystemPrompt(settings.CharacterConfigPath);
     }
 
@@ -49,13 +54,48 @@ internal sealed class CompanionSession : IDisposable
         long turnStarted = Stopwatch.GetTimestamp();
         try
         {
-            List<ChatMessage> messages = [new("system", _systemPrompt), .. _history, new("user", userText)];
+            PersistedMessage? persistedUserMessage = null;
+            MemoryRetrievalResult retrieval = MemoryRetrievalResult.Empty;
+            List<ChatMessage> messages = [new("system", _systemPrompt)];
+            try
+            {
+                persistedUserMessage = await _memoryStore.StoreMessageAsync("user", userText, cancellationToken);
+                retrieval = await _memoryStore.RetrieveAsync(userText, _settings.MemoryRetrievalLimit, cancellationToken);
+                if (retrieval.Memories.Count > 0)
+                    messages.Add(new ChatMessage("system", MemoryPromptComposer.BuildUntrustedReference(retrieval.Memories)));
+                await TraceAsync(
+                    turnId,
+                    turnStarted,
+                    "MEMORY",
+                    "retrieval_complete",
+                    new Dictionary<string, object?> { ["count"] = retrieval.Memories.Count });
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                await TraceAsync(
+                    turnId,
+                    turnStarted,
+                    "MEMORY",
+                    "error",
+                    new Dictionary<string, object?> { ["operation"] = "store_or_retrieve", ["message"] = ex.Message });
+            }
+
+            messages.AddRange(_history);
+            messages.Add(new ChatMessage("user", userText));
             await TraceAsync(
                 turnId,
                 turnStarted,
                 "CHAT",
                 "user_submit",
-                new Dictionary<string, object?> { ["characters"] = userText.Length });
+                new Dictionary<string, object?>
+                {
+                    ["characters"] = userText.Length,
+                    ["memory_retrieved"] = retrieval.Memories.Count
+                });
             await onStatus("正在思考…");
             await TraceAsync(turnId, turnStarted, "LLM", "request_start");
 
@@ -158,6 +198,39 @@ internal sealed class CompanionSession : IDisposable
                 _history.Add(new ChatMessage("user", userText));
                 _history.Add(new ChatMessage("assistant", assistantText));
                 TrimHistory();
+                try
+                {
+                    await _memoryStore.StoreMessageAsync("assistant", assistantText, cancellationToken);
+                    if (persistedUserMessage is not null)
+                    {
+                        MemoryWriteResult writeResult = await _memoryWriter.ConsolidateAsync(persistedUserMessage, cancellationToken);
+                        await TraceAsync(
+                            turnId,
+                            turnStarted,
+                            "MEMORY",
+                            "consolidation_complete",
+                            new Dictionary<string, object?>
+                            {
+                                ["attempted"] = writeResult.Attempted,
+                                ["episodic_writes"] = writeResult.EpisodicWrites,
+                                ["semantic_writes"] = writeResult.SemanticWrites,
+                                ["rejection"] = writeResult.RejectionReason
+                            });
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    await TraceAsync(
+                        turnId,
+                        turnStarted,
+                        "MEMORY",
+                        "error",
+                        new Dictionary<string, object?> { ["operation"] = "store_or_consolidate", ["message"] = ex.Message });
+                }
             }
             await onStatus("就绪");
             await TraceAsync(turnId, turnStarted, "CHAT", "turn_complete");
