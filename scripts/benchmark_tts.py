@@ -25,6 +25,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--modes", type=int, nargs="+", default=[1, 2, 3])
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--warmup", type=int, default=1)
+    parser.add_argument("--seed", type=int, default=12345)
     parser.add_argument(
         "--output",
         type=Path,
@@ -55,6 +56,7 @@ def request_once(args: argparse.Namespace, mode: int) -> dict[str, object]:
         "parallel_infer": True,
         "media_type": "wav",
         "streaming_mode": mode,
+        "seed": args.seed,
     }
     encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
@@ -91,6 +93,7 @@ def request_once(args: argparse.Namespace, mode: int) -> dict[str, object]:
         "total_ms": round((completed_at - started) * 1000, 1),
         "audio_bytes": len(first_chunk) + remainder_bytes,
         "content_type": content_type,
+        "seed": args.seed,
     }
 
 

@@ -21,7 +21,7 @@ $requiredFiles = @(
     (Join-Path $gptRoot "api_v2.py"),
     $resolvedConfig,
     (Join-Path $gptRoot "GPT_weights_v2ProPlus/firefly-e15.ckpt"),
-    (Join-Path $gptRoot "SoVITS_weights_v2ProPlus/firefly-e8-s3680.pth")
+    (Join-Path $gptRoot "SoVITS_weights_v2ProPlus/firefly_e8_s3680.pth")
 )
 
 $missingFiles = $requiredFiles | Where-Object { -not (Test-Path -LiteralPath $_) }
@@ -29,6 +29,11 @@ if ($missingFiles.Count -gt 0) {
     $missingList = $missingFiles -join [Environment]::NewLine
     throw "GPT-SoVITS cannot start because these files are missing:`n$missingList"
 }
+
+# fast-langdetect downloads its FastText model on first use but does not create
+# the configured parent directory itself.
+$fastLangDetectCache = Join-Path $gptRoot "GPT_SoVITS/pretrained_models/fast_langdetect"
+New-Item -ItemType Directory -Path $fastLangDetectCache -Force | Out-Null
 
 $runtimePaths = @(
     $condaRuntime,
