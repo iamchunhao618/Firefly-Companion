@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Firefly.Companion;
+using Firefly.Companion.Avatar;
 using Firefly.Companion.LLM;
 using Live2DCSharpSDK.WinUI.LApp;
 using Microsoft.UI;
@@ -30,6 +31,7 @@ public sealed partial class MainWindow : Window
 {
 
     private CompanionSession? _companionSession;
+    private AvatarController? _avatarController;
     private CancellationTokenSource? _companionTurnCancellation;
 
     public ObservableCollection<CompanionMessageViewModel> CompanionMessages { get; } = [];
@@ -72,6 +74,19 @@ public sealed partial class MainWindow : Window
             var provider = new OpenAICompatibleProvider(settings);
             var ttsClient = new GptSovitsClient(settings);
             var latencyLogger = new LatencyLogger(Environment.CurrentDirectory);
+            EmotionMap emotionMap = EmotionMap.Load(settings.EmotionMapPath);
+            _avatarController = new AvatarController(
+                emotionMap,
+                new Live2dAvatarDriver(() => live2dPanel.LApp.Live2dManager.GetModelNum() > 0
+                    ? live2dPanel.LApp.Live2dManager.GetModel(0)
+                    : null),
+                action =>
+                {
+                    if (DispatcherQueue.HasThreadAccess)
+                        action();
+                    else
+                        DispatcherQueue.TryEnqueue(() => action());
+                });
             _companionSession = new CompanionSession(settings, provider, ttsClient, latencyLogger);
             CompanionMessages.Add(new CompanionMessageViewModel("流萤", "我在。想聊点什么？"));
             CompanionStatusText.Text = "就绪";
@@ -147,6 +162,8 @@ public sealed partial class MainWindow : Window
                     CompanionMessageList.ScrollIntoView(assistantMessage);
                 }),
                 status => RunOnUiAsync(() => CompanionStatusText.Text = status),
+                behavior => RunOnUiAsync(() => _avatarController?.BeginSpeech(behavior)),
+                () => RunOnUiAsync(() => _avatarController?.EndSpeech()),
                 PlayCompanionAudioAsync,
                 _companionTurnCancellation.Token);
         }

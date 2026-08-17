@@ -1,0 +1,32 @@
+# Semantic avatar states mapped to the expression IDs in FileReferences_Moc_0.model3.json.
+# Motions are deliberately rare: only a high-intensity celebration may use the short
+# “点燃星海” asset. The 202-second “使一颗心免于哀伤” asset is intentionally absent.
+neutral:
+  expression_id: expression00.exp3
+  hold_ms: 350
+happy:
+  expression_id: expression10.exp3
+  hold_ms: 850
+excited:
+  expression_id: expression10.exp3
+  hold_ms: 1000
+  motion_ref: 表情组:点燃星海（点击）
+  motion_min_intensity: 0.85
+sad:
+  expression_id: expression3.exp3
+  hold_ms: 1100
+concerned:
+  expression_id: expression3.exp3
+  hold_ms: 950
+annoyed:
+  expression_id: expression5.exp3
+  hold_ms: 900
+confused:
+  expression_id: expression6.exp3
+  hold_ms: 850
+embarrassed:
+  expression_id: expression8.exp3
+  hold_ms: 800
+surprised:
+  expression_id: expression9.exp3
+  hold_ms: 700

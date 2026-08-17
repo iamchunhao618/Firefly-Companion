@@ -538,7 +538,10 @@ public class LAppModel : CubismUserModel
     /// NextMtn 链式处理及 VarFloat 检查均由 StartMotion(group, no, ...) 负责。
     /// </summary>
     /// <param name="priority">优先级；PriorityNone 表示使用 JSON 定义的优先级</param>
-    public CubismMotionQueueEntry? StartMotionByRef(string motionRef, MotionPriority priority = MotionPriority.PriorityNone)
+    public CubismMotionQueueEntry? StartMotionByRef(
+        string motionRef,
+        MotionPriority priority = MotionPriority.PriorityNone,
+        bool playSound = true)
     {
         var parts = motionRef.Split(':', 2);
         if (parts.Length != 2) return null;
@@ -552,10 +555,15 @@ public class LAppModel : CubismUserModel
         int index = list.FindIndex(m => m.Name == motionName);
         if (index < 0) return null;
 
-        return StartMotion(group, index, priority);
+        return StartMotion(group, index, priority, playSound: playSound);
     }
 
-    public CubismMotionQueueEntry? StartMotion(string group, int no, MotionPriority priority = MotionPriority.PriorityNone, FinishedMotionCallback? onFinishedMotionHandler = null)
+    public CubismMotionQueueEntry? StartMotion(
+        string group,
+        int no,
+        MotionPriority priority = MotionPriority.PriorityNone,
+        FinishedMotionCallback? onFinishedMotionHandler = null,
+        bool playSound = true)
     {
         var motionsDef = _modelSetting.FileReferences?.Motions;
         if (motionsDef == null || !motionsDef.TryGetValue(group, out var groupDef)) return null;
@@ -580,7 +588,7 @@ public class LAppModel : CubismUserModel
         {
             string nextRef = item.NextMtn;
             var prev = chainCallback;
-            chainCallback = (m, a) => { StartMotionByRef(nextRef); prev?.Invoke(m, a); };
+            chainCallback = (m, a) => { StartMotionByRef(nextRef, playSound: playSound); prev?.Invoke(m, a); };
         }
 
         // 3. 处理无 File 动作（纯表情型 / 控制型）
@@ -677,7 +685,7 @@ public class LAppModel : CubismUserModel
 
         // 播放音效
         string voice = item.Sound;
-        if (!string.IsNullOrWhiteSpace(voice))
+        if (playSound && !string.IsNullOrWhiteSpace(voice))
         {
             string soundPath = Path.GetFullPath(_modelHomeDir + voice);
             _wavFileHandler.Start(soundPath, item.SoundDelay);

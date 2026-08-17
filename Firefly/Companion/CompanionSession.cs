@@ -1,4 +1,5 @@
 using Firefly.Companion.LLM;
+using Firefly.Companion.Avatar;
 using Firefly.Companion.Memory;
 using System;
 using System.Collections.Generic;
@@ -21,6 +22,7 @@ internal sealed class CompanionSession : IDisposable
     private readonly LatencyLogger _latencyLogger;
     private readonly LongTermMemoryStore _memoryStore;
     private readonly MemoryWriter _memoryWriter;
+    private readonly IAvatarIntentPlanner? _avatarIntentPlanner;
     private readonly List<ChatMessage> _history = [];
     private readonly SemaphoreSlim _turnLock = new(1, 1);
     private readonly string _systemPrompt;
@@ -37,6 +39,9 @@ internal sealed class CompanionSession : IDisposable
         _latencyLogger = latencyLogger;
         _memoryStore = new LongTermMemoryStore(settings.LongTermMemoryDatabasePath);
         _memoryWriter = new MemoryWriter(_memoryStore, settings.MemoryWriteIntervalTurns);
+        _avatarIntentPlanner = settings.AvatarLlmPlannerEnabled
+            ? new LlmAvatarIntentPlanner(llmProvider)
+            : null;
         _systemPrompt = LoadSystemPrompt(settings.CharacterConfigPath);
     }
 
@@ -44,6 +49,8 @@ internal sealed class CompanionSession : IDisposable
         string userText,
         Func<string, Task> onToken,
         Func<string, Task> onStatus,
+        Func<AvatarBehavior, Task> onAvatarBehavior,
+        Func<Task> onAvatarSpeechEnd,
         Func<StreamingPcmBuffer, CancellationToken, Task<TimeSpan>> playAudio,
         CancellationToken cancellationToken)
     {
@@ -117,6 +124,8 @@ internal sealed class CompanionSession : IDisposable
                 turnId,
                 turnStarted,
                 onStatus,
+                onAvatarBehavior,
+                onAvatarSpeechEnd,
                 playAudio,
                 audioQueueCounter,
                 cancellationToken);
@@ -126,6 +135,7 @@ internal sealed class CompanionSession : IDisposable
             bool receivedFirstToken = false;
             int chunkIndex = 0;
             int segmentIndex = 0;
+            bool avatarRefinementStarted = false;
             try
             {
                 await foreach (string token in _llmProvider.StreamChatAsync(messages, cancellationToken))
@@ -152,9 +162,23 @@ internal sealed class CompanionSession : IDisposable
                     foreach (TextSegment textSegment in sentenceAccumulator.Push(token))
                     {
                         segmentIndex++;
+                        AvatarBehavior behavior = AvatarHeuristicPlanner.Plan(userText, textSegment.Text);
+                        if (!avatarRefinementStarted &&
+                            _avatarIntentPlanner is not null &&
+                            AvatarHeuristicPlanner.ShouldRequestLlmRefinement(behavior))
+                        {
+                            avatarRefinementStarted = true;
+                            _ = RefineAvatarBehaviorAsync(
+                                userText,
+                                textSegment.Text,
+                                onAvatarBehavior,
+                                turnId,
+                                turnStarted,
+                                cancellationToken);
+                        }
                         await QueueSpeechSegmentAsync(
                             sentenceChannel.Writer,
-                            new SpeechSegment(segmentIndex, textSegment.Text, textSegment.Boundary),
+                            new SpeechSegment(segmentIndex, textSegment.Text, textSegment.Boundary, behavior),
                             turnId,
                             turnStarted,
                             cancellationToken);
@@ -165,9 +189,23 @@ internal sealed class CompanionSession : IDisposable
                 if (remainder is not null)
                 {
                     segmentIndex++;
+                    AvatarBehavior behavior = AvatarHeuristicPlanner.Plan(userText, remainder.Text);
+                    if (!avatarRefinementStarted &&
+                        _avatarIntentPlanner is not null &&
+                        AvatarHeuristicPlanner.ShouldRequestLlmRefinement(behavior))
+                    {
+                        avatarRefinementStarted = true;
+                        _ = RefineAvatarBehaviorAsync(
+                            userText,
+                            remainder.Text,
+                            onAvatarBehavior,
+                            turnId,
+                            turnStarted,
+                            cancellationToken);
+                    }
                     await QueueSpeechSegmentAsync(
                         sentenceChannel.Writer,
-                        new SpeechSegment(segmentIndex, remainder.Text, remainder.Boundary),
+                        new SpeechSegment(segmentIndex, remainder.Text, remainder.Boundary, behavior),
                         turnId,
                         turnStarted,
                         cancellationToken);
@@ -358,6 +396,8 @@ internal sealed class CompanionSession : IDisposable
         Guid turnId,
         long turnStarted,
         Func<string, Task> onStatus,
+        Func<AvatarBehavior, Task> onAvatarBehavior,
+        Func<Task> onAvatarSpeechEnd,
         Func<StreamingPcmBuffer, CancellationToken, Task<TimeSpan>> playAudio,
         AudioQueueCounter audioQueueCounter,
         CancellationToken cancellationToken)
@@ -382,6 +422,13 @@ internal sealed class CompanionSession : IDisposable
             int queueDepth = audioQueueCounter.Decrement();
             try
             {
+                await onAvatarBehavior(audio.Segment.Behavior);
+                await TraceAsync(
+                    turnId,
+                    turnStarted,
+                    "AVATAR",
+                    "speech_behavior_start",
+                    AvatarDetails(audio.Segment.Behavior));
                 await onStatus("流萤正在说话…");
                 Task<TimeSpan> playback = playAudio(audio.Buffer, cancellationToken);
                 await audio.Buffer.FirstPcmReady.WaitAsync(cancellationToken);
@@ -430,6 +477,24 @@ internal sealed class CompanionSession : IDisposable
             }
             finally
             {
+                try
+                {
+                    await onAvatarSpeechEnd();
+                    await TraceAsync(turnId, turnStarted, "AVATAR", "speech_behavior_end");
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    await TraceAsync(
+                        turnId,
+                        turnStarted,
+                        "AVATAR",
+                        "error",
+                        new Dictionary<string, object?> { ["operation"] = "speech_behavior_end", ["message"] = ex.Message });
+                }
             }
         }
     }
@@ -470,6 +535,45 @@ internal sealed class CompanionSession : IDisposable
             ["boundary"] = segment.Boundary
         };
 
+    private static IReadOnlyDictionary<string, object?> AvatarDetails(AvatarBehavior behavior) =>
+        new Dictionary<string, object?>
+        {
+            ["emotion"] = behavior.Emotion,
+            ["intensity"] = behavior.Intensity,
+            ["action"] = behavior.Action
+        };
+
+    private async Task RefineAvatarBehaviorAsync(
+        string userText,
+        string assistantPreview,
+        Func<AvatarBehavior, Task> onAvatarBehavior,
+        Guid turnId,
+        long turnStarted,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            AvatarBehavior? behavior = await _avatarIntentPlanner!.PlanAsync(userText, assistantPreview, cancellationToken);
+            if (behavior is null)
+                return;
+            await onAvatarBehavior(behavior);
+            await TraceAsync(turnId, turnStarted, "AVATAR", "llm_behavior_refined", AvatarDetails(behavior));
+        }
+        catch (OperationCanceledException)
+        {
+            // The turn was superseded before the optional sidecar result arrived.
+        }
+        catch (Exception ex)
+        {
+            await TraceAsync(
+                turnId,
+                turnStarted,
+                "AVATAR",
+                "planner_error",
+                new Dictionary<string, object?> { ["message"] = ex.Message });
+        }
+    }
+
     private void TrimHistory()
     {
         int excess = _history.Count - _settings.HistoryMessageLimit;
@@ -500,7 +604,7 @@ internal sealed class CompanionSession : IDisposable
         _turnLock.Dispose();
     }
 
-    private sealed record SpeechSegment(int Index, string Text, string Boundary);
+    private sealed record SpeechSegment(int Index, string Text, string Boundary, AvatarBehavior Behavior);
 
     private sealed record TextSegment(string Text, string Boundary);
 
