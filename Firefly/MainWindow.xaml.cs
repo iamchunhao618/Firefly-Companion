@@ -33,6 +33,7 @@ public sealed partial class MainWindow : Window
 
     private CompanionSession? _companionSession;
     private AvatarController? _avatarController;
+    private AvatarDiagnosticsLogger? _avatarDiagnostics;
     private VoiceInputController? _voiceInputController;
     private CancellationTokenSource? _companionTurnCancellation;
 
@@ -77,6 +78,7 @@ public sealed partial class MainWindow : Window
             var provider = new OpenAICompatibleProvider(settings);
             var ttsClient = new GptSovitsClient(settings);
             var latencyLogger = new LatencyLogger(Environment.CurrentDirectory);
+            _avatarDiagnostics = new AvatarDiagnosticsLogger(Environment.CurrentDirectory);
             EmotionMap emotionMap = EmotionMap.Load(settings.EmotionMapPath);
             _avatarController = new AvatarController(
                 emotionMap,
@@ -89,8 +91,14 @@ public sealed partial class MainWindow : Window
                         action();
                     else
                         DispatcherQueue.TryEnqueue(() => action());
-                });
-            _companionSession = new CompanionSession(settings, provider, ttsClient, latencyLogger);
+                },
+                _avatarDiagnostics);
+            _companionSession = new CompanionSession(
+                settings,
+                provider,
+                ttsClient,
+                latencyLogger,
+                _avatarDiagnostics);
             if (settings.VoiceInputEnabled)
             {
                 try
@@ -189,8 +197,8 @@ public sealed partial class MainWindow : Window
                     CompanionMessageList.ScrollIntoView(assistantMessage);
                 }),
                 status => RunOnUiAsync(() => CompanionStatusText.Text = status),
-                behavior => RunOnUiAsync(() => _avatarController?.BeginSpeech(behavior)),
-                () => RunOnUiAsync(() => _avatarController?.EndSpeech()),
+                command => RunOnUiAsync(() => _avatarController?.BeginSpeech(command)),
+                (turnId, segmentId) => RunOnUiAsync(() => _avatarController?.EndSpeech(turnId, segmentId)),
                 PlayCompanionAudioAsync,
                 _companionTurnCancellation.Token,
                 traceTurnId,

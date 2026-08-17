@@ -9,6 +9,7 @@
     <Compile Include="..\..\Firefly\Companion\Avatar\AvatarBehavior.cs" Link="Avatar\AvatarBehavior.cs" />
     <Compile Include="..\..\Firefly\Companion\Avatar\AvatarHeuristicPlanner.cs" Link="Avatar\AvatarHeuristicPlanner.cs" />
     <Compile Include="..\..\Firefly\Companion\Avatar\EmotionMap.cs" Link="Avatar\EmotionMap.cs" />
+    <Compile Include="..\..\Firefly\Companion\Avatar\AvatarDiagnosticsLogger.cs" Link="Avatar\AvatarDiagnosticsLogger.cs" />
     <Compile Include="..\..\Firefly\Companion\Avatar\AvatarController.cs" Link="Avatar\AvatarController.cs" />
   </ItemGroup>
 </Project>

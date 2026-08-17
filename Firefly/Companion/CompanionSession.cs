@@ -23,6 +23,7 @@ internal sealed class CompanionSession : IDisposable
     private readonly LongTermMemoryStore _memoryStore;
     private readonly MemoryWriter _memoryWriter;
     private readonly IAvatarIntentPlanner? _avatarIntentPlanner;
+    private readonly AvatarDiagnosticsLogger? _avatarDiagnostics;
     private readonly List<ChatMessage> _history = [];
     private readonly SemaphoreSlim _turnLock = new(1, 1);
     private readonly string _systemPrompt;
@@ -31,12 +32,14 @@ internal sealed class CompanionSession : IDisposable
         CompanionSettings settings,
         ILLMProvider llmProvider,
         GptSovitsClient ttsClient,
-        LatencyLogger latencyLogger)
+        LatencyLogger latencyLogger,
+        AvatarDiagnosticsLogger? avatarDiagnostics = null)
     {
         _settings = settings;
         _llmProvider = llmProvider;
         _ttsClient = ttsClient;
         _latencyLogger = latencyLogger;
+        _avatarDiagnostics = avatarDiagnostics;
         _memoryStore = new LongTermMemoryStore(settings.LongTermMemoryDatabasePath);
         _memoryWriter = new MemoryWriter(_memoryStore, settings.MemoryWriteIntervalTurns);
         _avatarIntentPlanner = settings.AvatarLlmPlannerEnabled
@@ -49,8 +52,8 @@ internal sealed class CompanionSession : IDisposable
         string userText,
         Func<string, Task> onToken,
         Func<string, Task> onStatus,
-        Func<AvatarBehavior, Task> onAvatarBehavior,
-        Func<Task> onAvatarSpeechEnd,
+        Func<AvatarBehaviorCommand, Task> onAvatarBehavior,
+        Func<Guid, int, Task> onAvatarSpeechEnd,
         Func<StreamingPcmBuffer, CancellationToken, Task<TimeSpan>> playAudio,
         CancellationToken cancellationToken,
         Guid? traceTurnId = null,
@@ -61,6 +64,15 @@ internal sealed class CompanionSession : IDisposable
 
         Guid turnId = traceTurnId ?? Guid.CreateVersion7();
         long turnStarted = traceStartedTimestamp ?? Stopwatch.GetTimestamp();
+        _avatarDiagnostics?.Record(
+            turnId,
+            0,
+            "new_turn",
+            "turn_started",
+            null,
+            null,
+            "companion_session_turn_acquired",
+            true);
         try
         {
             PersistedMessage? persistedUserMessage = null;
@@ -165,6 +177,7 @@ internal sealed class CompanionSession : IDisposable
                     {
                         segmentIndex++;
                         AvatarBehavior behavior = AvatarHeuristicPlanner.Plan(userText, textSegment.Text);
+                        RecordAvatarPlan(turnId, segmentIndex, behavior, textSegment.Text);
                         if (!avatarRefinementStarted &&
                             _avatarIntentPlanner is not null &&
                             AvatarHeuristicPlanner.ShouldRequestLlmRefinement(behavior))
@@ -173,6 +186,7 @@ internal sealed class CompanionSession : IDisposable
                             _ = RefineAvatarBehaviorAsync(
                                 userText,
                                 textSegment.Text,
+                                segmentIndex,
                                 onAvatarBehavior,
                                 turnId,
                                 turnStarted,
@@ -192,6 +206,7 @@ internal sealed class CompanionSession : IDisposable
                 {
                     segmentIndex++;
                     AvatarBehavior behavior = AvatarHeuristicPlanner.Plan(userText, remainder.Text);
+                    RecordAvatarPlan(turnId, segmentIndex, behavior, remainder.Text);
                     if (!avatarRefinementStarted &&
                         _avatarIntentPlanner is not null &&
                         AvatarHeuristicPlanner.ShouldRequestLlmRefinement(behavior))
@@ -200,6 +215,7 @@ internal sealed class CompanionSession : IDisposable
                         _ = RefineAvatarBehaviorAsync(
                             userText,
                             remainder.Text,
+                            segmentIndex,
                             onAvatarBehavior,
                             turnId,
                             turnStarted,
@@ -398,8 +414,8 @@ internal sealed class CompanionSession : IDisposable
         Guid turnId,
         long turnStarted,
         Func<string, Task> onStatus,
-        Func<AvatarBehavior, Task> onAvatarBehavior,
-        Func<Task> onAvatarSpeechEnd,
+        Func<AvatarBehaviorCommand, Task> onAvatarBehavior,
+        Func<Guid, int, Task> onAvatarSpeechEnd,
         Func<StreamingPcmBuffer, CancellationToken, Task<TimeSpan>> playAudio,
         AudioQueueCounter audioQueueCounter,
         CancellationToken cancellationToken)
@@ -424,7 +440,12 @@ internal sealed class CompanionSession : IDisposable
             int queueDepth = audioQueueCounter.Decrement();
             try
             {
-                await onAvatarBehavior(audio.Segment.Behavior);
+                await onAvatarBehavior(new AvatarBehaviorCommand(
+                    turnId,
+                    audio.Segment.Index,
+                    "speech_begin",
+                    audio.Segment.Behavior,
+                    "segment_audio_playback_begin; decision_source=local_planner"));
                 await TraceAsync(
                     turnId,
                     turnStarted,
@@ -481,7 +502,7 @@ internal sealed class CompanionSession : IDisposable
             {
                 try
                 {
-                    await onAvatarSpeechEnd();
+                    await onAvatarSpeechEnd(turnId, audio.Segment.Index);
                     await TraceAsync(turnId, turnStarted, "AVATAR", "speech_behavior_end");
                 }
                 catch (OperationCanceledException)
@@ -548,17 +569,51 @@ internal sealed class CompanionSession : IDisposable
     private async Task RefineAvatarBehaviorAsync(
         string userText,
         string assistantPreview,
-        Func<AvatarBehavior, Task> onAvatarBehavior,
+        int segmentId,
+        Func<AvatarBehaviorCommand, Task> onAvatarBehavior,
         Guid turnId,
         long turnStarted,
         CancellationToken cancellationToken)
     {
         try
         {
+            _avatarDiagnostics?.Record(
+                turnId,
+                segmentId,
+                "llm_sidecar",
+                "request_started",
+                null,
+                null,
+                "first_non_neutral_segment_requested_refinement");
             AvatarBehavior? behavior = await _avatarIntentPlanner!.PlanAsync(userText, assistantPreview, cancellationToken);
             if (behavior is null)
+            {
+                _avatarDiagnostics?.Record(
+                    turnId,
+                    segmentId,
+                    "llm_sidecar",
+                    "proposal_rejected",
+                    null,
+                    null,
+                    "empty_or_invalid_strict_json",
+                    false);
                 return;
-            await onAvatarBehavior(behavior);
+            }
+            _avatarDiagnostics?.Record(
+                turnId,
+                segmentId,
+                "llm_sidecar",
+                "proposal_received",
+                behavior,
+                null,
+                "async_result_will_be_applied_directly_by_current_phase3_path",
+                true);
+            await onAvatarBehavior(new AvatarBehaviorCommand(
+                turnId,
+                segmentId,
+                "llm_sidecar",
+                behavior,
+                "async_refinement_direct_apply_without_segment_relevance_guard"));
             await TraceAsync(turnId, turnStarted, "AVATAR", "llm_behavior_refined", AvatarDetails(behavior));
         }
         catch (OperationCanceledException)
@@ -574,6 +629,20 @@ internal sealed class CompanionSession : IDisposable
                 "planner_error",
                 new Dictionary<string, object?> { ["message"] = ex.Message });
         }
+    }
+
+    private void RecordAvatarPlan(Guid turnId, int segmentId, AvatarBehavior behavior, string text)
+    {
+        string preview = text.Length <= 80 ? text : text[..80];
+        _avatarDiagnostics?.Record(
+            turnId,
+            segmentId,
+            "local_planner",
+            "proposal_received",
+            behavior,
+            null,
+            $"per_segment_heuristic; text={preview}",
+            true);
     }
 
     private void TrimHistory()
