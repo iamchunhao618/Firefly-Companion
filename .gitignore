@@ -447,3 +447,10 @@ config/tool_permissions.json
 *.ckpt
 *.pth
 *.safetensors
+
+# Public release instructions and release notes are source documents, not build
+# outputs. Earlier generic Visual Studio rules ignore Release(s) directories.
+!/release/
+!/release/README-FIRST.md
+!/docs/releases/
+!/docs/releases/**

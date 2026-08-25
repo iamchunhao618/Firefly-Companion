@@ -10,7 +10,7 @@
 
 ## 本地使用
 
-请自行确认素材来源、使用范围与许可，并将已获授权的 Live2D 模型文件放到项目根目录的 `model/` 下，使其中包含模型的 `.model3.json`、`.moc3`、贴图以及所需表情/动作文件。Firefly 的默认模型名称为 `FileReferences_Moc_0`；如使用其他名称，请同时调整启动代码或提供兼容文件名。
+请自行确认素材来源、使用范围与许可，并将已获授权的 Live2D 模型文件放到项目根目录的 `model/` 下，使其中包含模型的 `.model3.json`、`.moc3`、贴图以及所需表情/动作文件。Firefly Companion 的默认模型名称为 `FileReferences_Moc_0`；如使用其他名称，请同时调整启动代码或提供兼容文件名。
 
 GPT-SoVITS 权重、参考音频和 Whisper 模型均应保存在 `.runtime/` 等本机目录；它们不会被 Git 跟踪。
 

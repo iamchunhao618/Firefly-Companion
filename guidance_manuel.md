@@ -1,6 +1,6 @@
-# Firefly 使用指南
+# Firefly Companion 使用指南
 
-Firefly 是一个运行在 Windows 桌面的流萤 AI Companion。她可以进行文字和语音对话、使用 Live2D 表情与语音回应、记住长期信息，并在你主动分享图片或提出实时问题时提供帮助。
+Firefly Companion 是一个运行在 Windows 桌面的流萤 AI Companion。她可以进行文字和语音对话、使用 Live2D 表情与语音回应、记住长期信息，并在你主动分享图片或提出实时问题时提供帮助。
 
 ## 1. 启动
 
@@ -11,10 +11,10 @@ Firefly 是一个运行在 Windows 桌面的流萤 AI Companion。她可以进�
 之后双击项目根目录的：
 
 ```text
-启动流萤AI伴侣.bat
+启动Firefly Companion.bat
 ```
 
-启动器会按需启动 GPT-SoVITS、Whisper 和 Firefly。本地模型首次加载或下载时需要稍等一会儿。
+启动器会按需启动 GPT-SoVITS、Whisper 和 Firefly Companion。本地模型首次加载或下载时需要稍等一会儿。
 
 ## 2. 日常对话
 

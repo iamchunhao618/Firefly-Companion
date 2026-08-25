@@ -136,7 +136,7 @@ internal partial class WinAppRuntime
                     | ComCtl32.TASKDIALOG_FLAGS.TDF_SHOW_PROGRESS_BAR
                     | ComCtl32.TASKDIALOG_FLAGS.TDF_CALLBACK_TIMER,
             dwCommonButtons = ComCtl32.TASKDIALOG_COMMON_BUTTON_FLAGS.TDCBF_CANCEL_BUTTON,
-            WindowTitle = "Firefly",
+            WindowTitle = "Firefly Companion",
             MainInstruction = Lang.InstallRequiredComponents,
             Content = Lang.DownloadingWindowsAppRuntime + "\n",
             mainIcon = User32.LoadIcon(Kernel32.GetModuleHandle(), "#32512").DangerousGetHandle(),

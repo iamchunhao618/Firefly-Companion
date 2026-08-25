@@ -44,7 +44,7 @@ FAST_LLM_MODEL=your-fast-model-id
 
 ```powershell
 dotnet build .\Firefly\Firefly.csproj -c Release -p:Platform=x64
-.\Firefly\bin\x64\Release\net10.0-windows10.0.26100.0\Firefly.exe
+.\Firefly\bin\x64\Release\net10.0-windows10.0.26100.0\FireflyCompanion.exe
 ```
 
 若 LLM 配置缺失，聊天发送按钮会禁用并在界面提示需要填写的字段。Enter 和“发送”按钮都可提交消息。

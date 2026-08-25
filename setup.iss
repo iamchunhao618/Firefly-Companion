@@ -2,11 +2,11 @@
 ; SEE THE DOCUMENTATION FOR DETAILS ON CREATING INNO SETUP SCRIPT FILES!
 ; Non-commercial use only
 
-#define MyAppName "Firefly"
-#define MyAppVersion "0.3.0"
-#define MyAppPublisher "Scighost"
-#define MyAppURL "https://firefly.scighost.com"
-#define MyAppExeName "Firefly.exe"
+#define MyAppName "Firefly Companion"
+#define MyAppVersion "0.9.0"
+#define MyAppPublisher "iamchunhao618"
+#define MyAppURL "https://github.com/iamchunhao618/Firefly-Companion"
+#define MyAppExeName "FireflyCompanion.exe"
 
 [Setup]
 ; NOTE: The value of AppId uniquely identifies this application. Do not use the same AppId value in installers for other applications.
@@ -35,7 +35,7 @@ LicenseFile=License
 ; Uncomment the following line to run in non administrative install mode (install for current user only).
 ;PrivilegesRequired=lowest
 OutputDir=setup
-OutputBaseFilename=Firefly_Setup_{#MyAppVersion}
+OutputBaseFilename=FireflyCompanion_Setup_{#MyAppVersion}
 SetupIconFile=logo.ico
 SolidCompression=yes
 WizardStyle=modern dynamic
@@ -59,7 +59,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
 [Registry]
-Root: HKCU; Subkey: "Software\Firefly"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\FireflyCompanion"; Flags: uninsdeletekey
 
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;

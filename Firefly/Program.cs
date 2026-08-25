@@ -16,7 +16,7 @@ public static partial class Program
     {
         if (Environment.OSVersion.Version < new Version("10.0.17763.0"))
         {
-            User32.MessageBox(HWND.NULL, Firefly.Localization.Lang.SystemVersionTip, "Firefly");
+            User32.MessageBox(HWND.NULL, Firefly.Localization.Lang.SystemVersionTip, "Firefly Companion");
             return;
         }
 

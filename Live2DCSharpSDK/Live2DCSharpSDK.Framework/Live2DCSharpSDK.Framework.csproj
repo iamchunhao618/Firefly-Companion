@@ -5,10 +5,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IncludeCubismCore Condition="'$(IncludeCubismCore)' == ''">true</IncludeCubismCore>
   </PropertyGroup>
 
   <ItemGroup>
-    <None Update="Live2DCubismCore.dll">
+    <None Update="Live2DCubismCore.dll" Condition="'$(IncludeCubismCore)' == 'true'">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>

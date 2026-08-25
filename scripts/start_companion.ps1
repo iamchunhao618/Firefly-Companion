@@ -106,25 +106,30 @@ if (-not [string]::IsNullOrWhiteSpace($llmStartScript)) {
     Write-Host "No local LLM script configured; Firefly will use FAST_LLM_BASE_URL as configured."
 }
 
-$fireflyRunning = @(Get-Process -Name "Firefly" -ErrorAction SilentlyContinue)
+$fireflyRunning = @(Get-Process -Name "FireflyCompanion" -ErrorAction SilentlyContinue)
 if ($fireflyRunning.Count -eq 0 -and -not $NoBuild) {
-    Write-Host "Building Firefly..."
-    Push-Location $projectRoot
-    try {
-        & dotnet build ".\Firefly\Firefly.csproj" -c Release -p:Platform=x64 --nologo --verbosity quiet
-        if ($LASTEXITCODE -ne 0) { throw "Firefly build failed." }
-    } finally {
-        Pop-Location
+    $portableExe = Join-Path $projectRoot "FireflyCompanion.exe"
+    if (-not (Test-Path -LiteralPath $portableExe)) {
+        Write-Host "Building Firefly Companion..."
+        Push-Location $projectRoot
+        try {
+            & dotnet build ".\Firefly\Firefly.csproj" -c Release -p:Platform=x64 --nologo --verbosity quiet
+            if ($LASTEXITCODE -ne 0) { throw "Firefly Companion build failed." }
+        } finally {
+            Pop-Location
+        }
     }
 }
 
-$fireflyExe = Join-Path $projectRoot "Firefly\bin\x64\Release\net10.0-windows10.0.26100.0\Firefly.exe"
+$portableExe = Join-Path $projectRoot "FireflyCompanion.exe"
+$sourceExe = Join-Path $projectRoot "Firefly\bin\x64\Release\net10.0-windows10.0.26100.0\FireflyCompanion.exe"
+$fireflyExe = if (Test-Path -LiteralPath $portableExe) { $portableExe } else { $sourceExe }
 if (-not (Test-Path -LiteralPath $fireflyExe)) {
-    throw "Firefly.exe was not found. Run without -NoBuild once."
+    throw "FireflyCompanion.exe was not found. Run without -NoBuild once."
 }
 if ($fireflyRunning.Count -gt 0) {
-    Write-Host "Firefly is already running."
+    Write-Host "Firefly Companion is already running."
 } else {
     Start-Process -FilePath $fireflyExe -WorkingDirectory $projectRoot | Out-Null
-    Write-Host "Firefly started. Hold F2 in its window, or hold the voice button, to speak."
+    Write-Host "Firefly Companion started. Hold F2, or hold the voice button, to speak."
 }

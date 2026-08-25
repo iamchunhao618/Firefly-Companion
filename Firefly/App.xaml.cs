@@ -35,7 +35,7 @@ public partial class App : Application
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
-        var instance = AppInstance.FindOrRegisterForKey("Firefly");
+        var instance = AppInstance.FindOrRegisterForKey("FireflyCompanion");
         if (!instance.IsCurrent)
         {
             await instance.RedirectActivationToAsync(AppInstance.GetCurrent().GetActivatedEventArgs());

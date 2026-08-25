@@ -39,13 +39,13 @@ WHISPER_VAD_FILTER=true
 
 ## 一键启动
 
-双击仓库根目录的 [启动流萤AI伴侣.bat](../启动流萤AI伴侣.bat)。它会：
+双击仓库根目录的 [启动Firefly Companion.bat](<../启动Firefly Companion.bat>)。它会：
 
 1. 读取被忽略的 `.env`；
 2. 检查并在需要时后台启动 GPT-SoVITS；
 3. 检查并在需要时后台启动 Whisper；模型首次加载时会识别为“加载中”，再次双击不会重复启动；
 4. 对云端 LLM 直接使用 `FAST_LLM_BASE_URL`。如使用本地 LLM，可在 `.env` 填写可信的仓库内 PowerShell 脚本路径 `LLM_START_SCRIPT`；
-5. 在 Firefly 未运行时增量构建并启动它。若 Firefly 已运行，启动器不会覆盖它正在使用的文件。
+5. 在 Firefly Companion 未运行时增量构建并启动它。若程序已运行，启动器不会覆盖它正在使用的文件。
 
 GPT-SoVITS 和 Whisper 的后台启动日志分别在 `logs/launcher-gpt-sovits.out.log` 与 `logs/launcher-whisper.out.log`（均被 Git 忽略）。首次下载或首次权重加载期间可以先看到桌面程序，Whisper 就绪后再开始按住说话。
 

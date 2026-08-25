@@ -1,7 +1,7 @@
 <Window x:Class="Firefly.RelationshipLab.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Firefly Relationship, Memory &amp; Event Lab"
+        Title="Firefly Companion · Relationship, Memory &amp; Event Lab"
         Width="1180"
         Height="850"
         MinWidth="880"

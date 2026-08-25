@@ -4,6 +4,9 @@
 		<TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
 		<TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
 		<RootNamespace>Firefly</RootNamespace>
+		<AssemblyName>FireflyCompanion</AssemblyName>
+		<Product>Firefly Companion</Product>
+		<Description>Live2D desktop AI companion with voice, vision, memory, relationships, events, and controlled tools.</Description>
 		<ApplicationManifest>app.manifest</ApplicationManifest>
 		<Platforms>x86;x64;ARM64</Platforms>
 		<RuntimeIdentifiers>win-x86;win-x64;win-arm64</RuntimeIdentifiers>
@@ -13,7 +16,8 @@
 		<EnableMsixTooling>true</EnableMsixTooling>
 		<Nullable>enable</Nullable>
 		<CETCompat>false</CETCompat>
-		<Version>0.3.0</Version>
+		<Version>0.9.0-preview.1</Version>
+		<IncludeLocalModelAssets Condition="'$(IncludeLocalModelAssets)' == ''">true</IncludeLocalModelAssets>
 		<ApplicationIcon>..\logo.ico</ApplicationIcon>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 		<WindowsAppSdkBootstrapInitialize>false</WindowsAppSdkBootstrapInitialize>
@@ -42,7 +46,7 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<Content Include="..\model\**">
+		<Content Include="..\model\**" Condition="'$(IncludeLocalModelAssets)' == 'true'">
 			<Link>model\%(RecursiveDir)%(Filename)%(Extension)</Link>
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</Content>

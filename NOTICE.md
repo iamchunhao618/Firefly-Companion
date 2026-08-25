@@ -1,6 +1,6 @@
 # Notices and attribution
 
-This repository is a modified AI Companion project based on [Scighost/Firefly](https://github.com/Scighost/Firefly), distributed under GPL-3.0. Keep the repository's `LICENSE` when redistributing modified source code.
+Firefly Companion is a modified AI Companion project based on [Scighost/Firefly](https://github.com/Scighost/Firefly), distributed under GPL-3.0. Keep the repository's `LICENSE` when redistributing modified source code.
 
 The repository references the Live2D Cubism SDK/Core and the `web/Framework` submodule. Those components remain subject to their own upstream terms and are not relicensed by this repository.
 

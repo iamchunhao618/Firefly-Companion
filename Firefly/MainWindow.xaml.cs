@@ -606,7 +606,7 @@ public sealed partial class MainWindow : Window
             }
         }))
         {
-            completion.SetException(new InvalidOperationException("The Firefly UI dispatcher is unavailable."));
+            completion.SetException(new InvalidOperationException("The Firefly Companion UI dispatcher is unavailable."));
         }
         return completion.Task;
     }
@@ -2134,8 +2134,8 @@ public sealed partial class MainWindow : Window
             var newInfo = await ReleaseInfo.GetLatestAsync();
             if (newInfo is not null)
             {
-                Version oldVersion = Version.Parse(_newRelease?.Version ?? AppVersion);
-                Version newVersion = Version.Parse(newInfo.Version);
+                Version oldVersion = ReleaseInfo.ToComparableVersion(AppVersion);
+                Version newVersion = ReleaseInfo.ToComparableVersion(newInfo.Version);
                 if (newVersion > oldVersion)
                 {
                     _newRelease = newInfo;

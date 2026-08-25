@@ -37,7 +37,7 @@ internal class Live2dWindowState
     public string MonitorDevice { get; set; } = "";
 
 
-    private const string RegistryKey = @"HKEY_CURRENT_USER\Software\Firefly";
+    private const string RegistryKey = @"HKEY_CURRENT_USER\Software\FireflyCompanion";
     private const string RegistryValue = "Live2dWindows";
 
     private static DispatcherQueueTimer? _saveTimer;
@@ -152,7 +152,7 @@ internal class Live2dWindowState
         _saveTimer?.Stop();
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Firefly", true);
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\FireflyCompanion", true);
             key?.DeleteValue(RegistryValue, false);
         }
         catch

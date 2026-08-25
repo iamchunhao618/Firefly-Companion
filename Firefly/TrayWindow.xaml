@@ -19,7 +19,7 @@
                         LeftClickCommand="{x:Bind ShowMainWindowCommand}"
                         NoLeftClickDelay="True"
                         RightClickCommand="{x:Bind ShowCommand}"
-                        ToolTipText="Firefly" />
+                        ToolTipText="Firefly Companion" />
 
         <StackPanel Padding="6,8,6,8">
 

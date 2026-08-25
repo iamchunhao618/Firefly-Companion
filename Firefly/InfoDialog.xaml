@@ -30,7 +30,7 @@
                 <TextBlock FontSize="24"
                            FontWeight="Bold"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                           Text="Firefly" />
+                           Text="Firefly Companion" />
                 <HyperlinkButton Margin="8,0,0,0"
                                  Padding="0"
                                  VerticalAlignment="Center"
@@ -79,17 +79,17 @@
                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                           Glyph="&#xE71B;" />
                 <TextBlock>
-                    <Hyperlink NavigateUri="https://firefly.scighost.com" UnderlineStyle="None">
+                    <Hyperlink NavigateUri="https://github.com/iamchunhao618/Firefly-Companion" UnderlineStyle="None">
                         <Run Text="{x:Bind loc:Lang.Home}" />
                     </Hyperlink>
                 </TextBlock>
                 <TextBlock Margin="4,0,0,0">
-                    <Hyperlink NavigateUri="https://github.com/Scighost/Firefly" UnderlineStyle="None">
+                    <Hyperlink NavigateUri="https://github.com/iamchunhao618/Firefly-Companion" UnderlineStyle="None">
                         <Run Text="{x:Bind loc:Lang.SourceCode}" />
                     </Hyperlink>
                 </TextBlock>
                 <TextBlock Margin="4,0,0,0">
-                    <Hyperlink NavigateUri="https://github.com/Scighost/Firefly/blob/main/LICENSE" UnderlineStyle="None">
+                    <Hyperlink NavigateUri="https://github.com/iamchunhao618/Firefly-Companion/blob/main/LICENSE" UnderlineStyle="None">
                         <Run Text="{x:Bind loc:Lang.License}" />
                     </Hyperlink>
                 </TextBlock>
