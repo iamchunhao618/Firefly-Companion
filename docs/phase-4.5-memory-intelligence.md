@@ -11,10 +11,10 @@ the advanced model is consulted only when the fast model failed and the source
 message is structurally complex (multi-clause correction/negation or unusually
 long); ordinary writes never consume the advanced model.
 
-Persistence never trusts either extractor. Code validation requires:
+Persistence never trusts either extractor. The current v3 validation requires:
 
-- an explicit user assertion rather than a question;
-- a canonical predicate and `user|predicate` normalized key;
+- an explicit user assertion, including an assertion embedded in a question;
+- a canonical predicate and code-generated normalized key;
 - an `active` candidate status;
 - a concrete object grounded in the source user message;
 - no placeholders such as “什么”, “谁”, or “怎么”.
@@ -26,6 +26,11 @@ preferred drink and a disliked type of drink.
 Memory consolidation starts 250 ms after a completed reply on a serialized,
 low-priority background path. It no longer delays the ready state or the next
 text/voice interaction.
+
+Messages containing an explicit durable assertion now bypass interval
+selection, so a fact cannot be permanently skipped merely because it appeared
+on the wrong turn. See [Memory Reliability v3](./memory-reliability-v3.md) for
+the grounding, repair, contextual-answer, and retrieval hardening pass.
 
 ## Conflict and version model
 
@@ -62,7 +67,10 @@ vectors are re-embedded in the background.
 
 Final retrieval combines:
 
-`0.48 semantic + 0.24 lexical + 0.13 entity/predicate + 0.10 importance + 0.05 recency`
+`0.38 semantic + 0.22 lexical + 0.25 entity/predicate + 0.10 importance + 0.05 recency`
+
+Profile-overview queries receive a bounded semantic-memory boost. Episodic and
+semantic rows use different local-hash thresholds to suppress event collisions.
 
 Hash embeddings use a stricter relevance threshold to suppress collision-based
 false recalls. Each returned memory contains a component-level ranking reason.

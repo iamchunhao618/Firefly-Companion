@@ -60,4 +60,4 @@ reader: persisted project recalled as untrusted context
 
 - `dotnet build Firefly/Firefly.csproj -c Release -p:Platform=x64 --no-restore`：成功。
 - `MemoryPhase2Smoke`：成功构建，跨进程写入和读取均通过。
-- 已保留现有工程的 XAML / MVVM 编译警告。NuGet 还会报告 `Microsoft.Data.Sqlite 10.0.10` 的传递依赖 `SQLitePCLRaw.lib.e_sqlite3 2.1.11` 有高危安全公告；本阶段未掩盖该警告。网络恢复正常后，应将该原生运行库升级到修复版本并再次进行完整构建与冒烟测试。
+- Phase 2 当时保留了 `SQLitePCLRaw.lib.e_sqlite3 2.1.11` 的高危依赖警告。Memory Reliability v3 已将所有 SQLite 项目统一固定到 `2.1.13`，当前 `dotnet list package --vulnerable --include-transitive` 不再报告易受攻击的包。

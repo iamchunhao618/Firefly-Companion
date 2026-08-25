@@ -74,6 +74,9 @@ background.
 ## Known dependency warning
 
 The solution continues to report the existing NuGet advisory for transitive
-`SQLitePCLRaw.lib.e_sqlite3 2.1.11`. Phase 4.5 does not suppress the warning or
+`SQLitePCLRaw.lib.e_sqlite3 2.1.11`. Phase 4.5 did not suppress the warning or
 silently replace the native SQLite runtime; it should be upgraded in a dedicated
 dependency change with database migration and startup regression coverage.
+That dedicated change was completed in Memory Reliability v3: the native
+package is pinned to `2.1.13`, vulnerability scanning is clean, and the full
+database/startup regression suite passes.

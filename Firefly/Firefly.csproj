@@ -28,9 +28,11 @@
 		<PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
 		<PackageReference Include="H.NotifyIcon.WinUI" Version="2.4.1" />
 		<PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.10" />
+		<PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="2.1.13" />
 		<PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.8249" />
 		<PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260529003" />
 		<PackageReference Include="NAudio" Version="2.3.0" />
+		<PackageReference Include="System.Drawing.Common" Version="10.0.0" />
 		<PackageReference Include="Vanara.PInvoke.ComCtl32" Version="5.0.5" />
 		<PackageReference Include="Vanara.PInvoke.DwmApi" Version="5.0.5" />
 	</ItemGroup>
@@ -50,6 +52,14 @@
 		</Content>
 		<Content Include="..\config\emotion_map.yaml">
 			<Link>config\emotion_map.yaml</Link>
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+		</Content>
+		<Content Include="..\config\user-settings.example.json">
+			<Link>config\user-settings.json</Link>
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+		</Content>
+		<Content Include="..\config\tool_permissions.example.json">
+			<Link>config\tool_permissions.json</Link>
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</Content>
 	</ItemGroup>

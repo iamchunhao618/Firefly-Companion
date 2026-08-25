@@ -430,6 +430,19 @@ artifacts/benchmarks/*.jsonl
 data/
 logs/
 
+# Per-user privacy and consent state. Fresh defaults are supplied as .example
+# files; Firefly creates the real files locally when needed.
+config/user-settings.json
+config/tool_permissions.json
+*.ics
+
+# These files are fan-made/third-party character assets. They are deliberately
+# not redistributed by this public source repository unless explicit permission
+# and a redistributable license are added later.
+/model/*
+!/model/README.md
+/firefly-miao.avif
+
 # Model weights must stay outside version control
 *.ckpt
 *.pth

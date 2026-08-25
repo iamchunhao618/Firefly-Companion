@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="System.Drawing.Common" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.8249" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\..\Firefly\Companion\Vision\VisionModels.cs" Link="Vision\VisionModels.cs" />
+    <Compile Include="..\..\Firefly\Companion\Vision\IVisionProvider.cs" Link="Vision\IVisionProvider.cs" />
+    <Compile Include="..\..\Firefly\Companion\Vision\OpenAICompatibleVisionProvider.cs" Link="Vision\OpenAICompatibleVisionProvider.cs" />
+    <Compile Include="..\..\Firefly\Companion\Vision\VisionContextComposer.cs" Link="Vision\VisionContextComposer.cs" />
+    <Compile Include="..\..\Firefly\Companion\Vision\ImageProcessor.cs" Link="Vision\ImageProcessor.cs" />
+    <Compile Include="..\..\Firefly\Companion\Vision\VisionCaptureService.cs" Link="Vision\VisionCaptureService.cs" />
+    <Compile Include="..\..\Firefly\Companion\LLM\ILLMProvider.cs" Link="LLM\ILLMProvider.cs" />
+  </ItemGroup>
+</Project>

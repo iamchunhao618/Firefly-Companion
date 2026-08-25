@@ -42,3 +42,19 @@ internal sealed record MemoryRetrievalResult(IReadOnlyList<RetrievedMemory> Memo
 {
     public static MemoryRetrievalResult Empty { get; } = new([]);
 }
+
+/// <summary>
+/// Read-only projection used by proactive event evaluation. Reading it does
+/// not count as a normal memory recall and must not update last_accessed_at.
+/// </summary>
+internal sealed record MemoryEventCandidate(
+    string Id,
+    string Kind,
+    string Content,
+    string? Predicate,
+    double Confidence,
+    double Importance,
+    Guid SourceMessageId,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt,
+    DateTimeOffset LastAccessedAt);

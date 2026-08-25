@@ -110,7 +110,7 @@ public sealed partial class TrayWindow : Window
     [RelayCommand]
     private void ExitApp()
     {
-        Environment.Exit(0);
+        App.Current.ExitApplication();
     }
 
 

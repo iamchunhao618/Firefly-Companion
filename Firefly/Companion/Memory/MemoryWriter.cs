@@ -74,8 +74,11 @@ internal sealed class MemoryWriter
 
         _userTurnCount++;
         bool importantEvent = IsImportantEvent(sourceMessage.Content);
+        bool memoryBearing = MemoryCanonicalizer.LooksLikeMemoryBearing(
+            sourceMessage.Content,
+            recentConversation);
         bool scheduled = _userTurnCount % _writeIntervalTurns == 0;
-        if (!importantEvent && !scheduled)
+        if (!importantEvent && !memoryBearing && !scheduled)
             return new(false, 0, 0);
 
         IReadOnlyList<string> background = await _store.GetActiveSemanticBackgroundAsync(20, cancellationToken);
@@ -95,18 +98,40 @@ internal sealed class MemoryWriter
         }
 
         int episodicWrites = 0;
+        int rejectedCandidates = 0;
+        List<string> rejectionReasons = [];
         foreach (EpisodicMemoryCandidate candidate in extraction.Episodic)
         {
-            await _store.UpsertEpisodicAsync(candidate, sourceMessage.Id, cancellationToken);
+            if (!MemoryCanonicalizer.TryNormalizeEpisodic(
+                    candidate,
+                    sourceMessage.Content,
+                    out EpisodicMemoryCandidate? normalized,
+                    out string normalizationReason))
+            {
+                rejectedCandidates++;
+                rejectionReasons.Add(normalizationReason);
+                _diagnostics?.Record("candidate_rejected", sourceMessage.Id, new Dictionary<string, object?>
+                {
+                    ["provider"] = response.Provider,
+                    ["model"] = response.Model,
+                    ["kind"] = "episodic",
+                    ["reason"] = normalizationReason
+                });
+                continue;
+            }
+            await _store.UpsertEpisodicAsync(normalized, sourceMessage.Id, cancellationToken);
             episodicWrites++;
         }
 
         int semanticWrites = 0;
-        int rejectedCandidates = 0;
-        List<string> rejectionReasons = [];
         foreach (SemanticMemoryCandidate candidate in extraction.Semantic)
         {
-            if (!MemoryCanonicalizer.TryNormalize(candidate, sourceMessage.Content, out SemanticMemoryCandidate? normalized, out string normalizationReason))
+            if (!MemoryCanonicalizer.TryNormalize(
+                    candidate,
+                    sourceMessage.Content,
+                    recentConversation,
+                    out SemanticMemoryCandidate? normalized,
+                    out string normalizationReason))
             {
                 rejectedCandidates++;
                 rejectionReasons.Add(normalizationReason);
@@ -147,24 +172,7 @@ internal sealed class MemoryWriter
     }
 
     private static bool IsImportantEvent(string text)
-    {
-        string value = text.Trim();
-        if (value.Length < 5 || IsLowSignal(value))
-            return false;
-
-        return value.StartsWith("我最近正在", StringComparison.Ordinal) ||
-               value.StartsWith("我正在", StringComparison.Ordinal) ||
-               value.StartsWith("我最近在做", StringComparison.Ordinal) ||
-               value.StartsWith("我在做", StringComparison.Ordinal) ||
-               value.StartsWith("我喜欢", StringComparison.Ordinal) ||
-               value.StartsWith("我平时喜欢", StringComparison.Ordinal) ||
-               value.Contains("不太喜欢", StringComparison.Ordinal) ||
-               value.StartsWith("我不喜欢", StringComparison.Ordinal) ||
-               value.StartsWith("我叫", StringComparison.Ordinal) ||
-               value.Contains("终于", StringComparison.Ordinal) ||
-               value.Contains("完成了", StringComparison.Ordinal) ||
-               value.Contains("解决了", StringComparison.Ordinal);
-    }
+        => MemoryCanonicalizer.LooksLikeMemoryBearing(text, []);
 
     private static bool TryParseStrictExtraction(string json, out MemoryExtraction extraction, out string? reason)
     {
@@ -291,13 +299,19 @@ internal sealed class RuleBasedMemoryExtractionProvider : IMemoryExtractionProvi
         {
             AddProject(text, semantic);
             AddName(text, semantic);
-            AddPatternFacts(text, semantic, "preferred_drink", ["我平时喜欢喝", "我比较喜欢喝", "我很喜欢喝", "我喜欢喝"]);
+            AddPatternFacts(text, semantic, "preferred_drink", ["我平时特别喜欢喝", "我特别喜欢喝", "我平时喜欢喝", "我比较喜欢喝", "我很喜欢喝", "我喜欢喝", "我爱喝"]);
             AddPatternFacts(text, semantic, "disliked_drink", ["我不太喜欢喝", "我不喜欢喝", "不太喜欢", "我讨厌喝"]);
-            AddPatternFacts(text, semantic, "preferred_food", ["我平时喜欢吃", "我比较喜欢吃", "我很喜欢吃", "我喜欢吃"]);
+            AddPatternFacts(text, semantic, "preferred_food", ["我平时特别喜欢吃", "我特别喜欢吃", "我平时喜欢吃", "我比较喜欢吃", "我很喜欢吃", "我喜欢吃", "我爱吃"]);
             AddPatternFacts(text, semantic, "disliked_food", ["我不太喜欢吃", "我不喜欢吃", "我讨厌吃"]);
             AddPatternFacts(text, semantic, "preferred_software", ["我喜欢使用", "我喜欢用", "我平时用"]);
+            AddPatternFacts(text, semantic, "location", ["我现在住在", "我住在", "我来自"]);
+            AddPatternFacts(text, semantic, "occupation", ["我的职业是", "我的工作是", "我从事"]);
+            AddPatternFacts(text, semantic, "birthday", ["我的生日是", "我生日是"]);
+            AddPatternFacts(text, semantic, "hobby", ["我的爱好是", "我业余喜欢"]);
+            AddPatternFacts(text, semantic, "goal", ["我的目标是", "我接下来的目标是", "我计划"]);
             AddGeneralPreference(text, semantic);
         }
+        AddContextualAnswer(text, request.RecentConversation, semantic);
 
         if ((text.Contains("终于", StringComparison.Ordinal) ||
              text.Contains("完成了", StringComparison.Ordinal) ||
@@ -386,6 +400,55 @@ internal sealed class RuleBasedMemoryExtractionProvider : IMemoryExtractionProvi
         }
     }
 
+    private static void AddContextualAnswer(
+        string text,
+        IReadOnlyList<string> recentConversation,
+        List<object> semantic)
+    {
+        if (semantic.Count > 0 || text.Length is < 1 or > 48 || text.Contains('？') || text.Contains('?'))
+            return;
+
+        (string Predicate, string[] Markers)[] slots =
+        [
+            ("preferred_drink", ["喜欢喝", "什么饮料", "喝什么", "喝冰的", "喝热的", "冰的还是", "热的还是"]),
+            ("disliked_drink", ["不喜欢喝", "不喝什么", "讨厌什么饮料"]),
+            ("preferred_food", ["喜欢吃", "什么食物", "吃什么"]),
+            ("disliked_food", ["不喜欢吃", "不吃什么", "讨厌什么食物"]),
+            ("preferred_software", ["喜欢用什么", "常用软件", "什么编辑器"]),
+            ("name", ["怎么称呼", "叫什么", "名字"]),
+            ("location", ["住在哪里", "哪里人", "来自哪里"]),
+            ("occupation", ["什么工作", "什么职业", "做什么的"]),
+            ("birthday", ["生日"]),
+            ("hobby", ["爱好", "兴趣", "平时喜欢做什么"]),
+            ("goal", ["目标", "计划"])
+        ];
+
+        int currentIndex = -1;
+        for (int index = recentConversation.Count - 1; index >= 0; index--)
+        {
+            if (recentConversation[index].StartsWith("user:", StringComparison.OrdinalIgnoreCase) &&
+                recentConversation[index].Contains(text, StringComparison.Ordinal))
+            {
+                currentIndex = index;
+                break;
+            }
+        }
+        string? context = currentIndex > 0
+            ? recentConversation[currentIndex - 1]
+            : recentConversation.LastOrDefault();
+        if (context is null ||
+            !context.StartsWith("assistant:", StringComparison.OrdinalIgnoreCase) ||
+            !context.Contains('？') && !context.Contains('?'))
+            return;
+        foreach ((string predicate, string[] markers) in slots)
+        {
+            if (!markers.Any(marker => context.Contains(marker, StringComparison.Ordinal)))
+                continue;
+            AddSemantic(semantic, predicate, text, 0.82, 0.68);
+            return;
+        }
+    }
+
     private static void AddSemantic(
         List<object> semantic,
         string predicate,
@@ -419,11 +482,7 @@ internal sealed class RuleBasedMemoryExtractionProvider : IMemoryExtractionProvi
 
     private static bool LooksLikeQuestionOnly(string text) =>
         (text.Contains('？') || text.Contains('?') || ContainsQuestionPlaceholder(text)) &&
-        !text.Contains("我喜欢", StringComparison.Ordinal) &&
-        !text.Contains("我平时喜欢", StringComparison.Ordinal) &&
-        !text.Contains("我不喜欢", StringComparison.Ordinal) &&
-        !text.Contains("我正在", StringComparison.Ordinal) &&
-        !text.Contains("我叫", StringComparison.Ordinal);
+        !MemoryCanonicalizer.LooksLikeMemoryBearing(text, []);
 
     private static bool ContainsQuestionPlaceholder(string value) =>
         value.Contains("什么", StringComparison.Ordinal) ||
@@ -432,6 +491,11 @@ internal sealed class RuleBasedMemoryExtractionProvider : IMemoryExtractionProvi
         value.EndsWith("吗", StringComparison.Ordinal) ||
         value.EndsWith("呢", StringComparison.Ordinal);
 
-    private static string TrimPunctuation(string value) =>
-        value.Trim().TrimEnd('。', '！', '？', '!', '?', '，', ',', '；', ';');
+    private static string TrimPunctuation(string value)
+    {
+        string result = value.Trim().TrimEnd('。', '！', '？', '!', '?', '，', ',', '；', ';');
+        while (result.EndsWith("吗", StringComparison.Ordinal) || result.EndsWith("嘛", StringComparison.Ordinal) || result.EndsWith("呢", StringComparison.Ordinal))
+            result = result[..^1].TrimEnd();
+        return result;
+    }
 }

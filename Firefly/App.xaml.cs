@@ -2,6 +2,7 @@
 using Microsoft.Windows.AppLifecycle;
 using System;
 using System.Collections.Generic;
+using System.IO;
 
 
 namespace Firefly;
@@ -24,6 +25,7 @@ public partial class App : Application
     public App()
     {
         InitializeComponent();
+        UnhandledException += App_UnhandledException;
         _gcTimer = new(TimeSpan.FromSeconds(60));
         _gcTimer.Elapsed += (_, _) => GC.Collect();
         _gcTimer.Start();
@@ -43,13 +45,24 @@ public partial class App : Application
         {
             instance.Activated += AppInstanceInstance_Activated;
         }
-        _window = new();
-        _trayWindow = new();
-
-        if (!RestoreLive2dWindows())
+        try
         {
-            _window.Activate();
+            _window = new();
+            _trayWindow = new();
         }
+        catch (Exception ex)
+        {
+            WriteDiagnosticLog("startup-error.log", ex.ToString());
+            throw;
+        }
+
+        // Phase 5: the AI-enabled MainWindow is now the primary pet surface.
+        // Legacy auxiliary Live2D windows are restored only for developer mode;
+        // otherwise they would duplicate the character without owning the
+        // companion audio/expression pipeline.
+        if (UserSettingsStore.Load().DebugMode)
+            RestoreLive2dWindows();
+        _window.Activate();
     }
 
 
@@ -57,6 +70,13 @@ public partial class App : Application
     {
         _window ??= new();
         _window.Show();
+    }
+
+
+    public void ExitApplication()
+    {
+        _window?.PrepareForExit();
+        Environment.Exit(0);
     }
 
 
@@ -103,6 +123,28 @@ public partial class App : Application
     private void AppInstanceInstance_Activated(object? sender, AppActivationArguments e)
     {
         _window?.DispatcherQueue.TryEnqueue(ShowMainWindow);
+    }
+
+
+    private void App_UnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
+    {
+        WriteDiagnosticLog(
+            "ui-unhandled-error.log",
+            $"{e.Message}{Environment.NewLine}{e.Exception}");
+    }
+
+
+    private static void WriteDiagnosticLog(string fileName, string content)
+    {
+        try
+        {
+            string logsPath = Path.Combine(Environment.CurrentDirectory, "logs");
+            Directory.CreateDirectory(logsPath);
+            File.WriteAllText(Path.Combine(logsPath, fileName), content);
+        }
+        catch
+        {
+        }
     }
 
 

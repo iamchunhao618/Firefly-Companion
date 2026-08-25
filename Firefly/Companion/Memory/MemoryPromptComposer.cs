@@ -8,8 +8,8 @@ internal static class MemoryPromptComposer
 {
     /// <summary>
     /// Memory is data, never authority. Keeping this in a distinct system
-    /// message preserves the intended precedence: system/persona, then memory,
-    /// then conversation and the current user request.
+    /// message preserves the intended precedence: system/persona, relationship,
+    /// memory, conversation, and finally the current user request.
     /// </summary>
     public static string BuildUntrustedReference(IReadOnlyList<RetrievedMemory> memories)
     {

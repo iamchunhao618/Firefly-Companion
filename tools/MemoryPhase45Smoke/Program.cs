@@ -30,6 +30,11 @@ Assert(milestone.EpisodicWrites == 1, "A concrete milestone must create episodic
 MemoryWriteResult lowSignal = await WriteAsync(writer, store, "哈哈");
 Assert(lowSignal.SemanticWrites == 0 && lowSignal.EpisodicWrites == 0, "Low-information chat must not create memory.");
 
+MemoryWriter unsafeEpisodicWriter = new(store, 1, new UnsafeEpisodicExtractor());
+MemoryWriteResult unsafeEpisode = await WriteAsync(unsafeEpisodicWriter, store, "我不喜欢吃");
+Assert(unsafeEpisode.EpisodicWrites == 0 && unsafeEpisode.RejectedCandidates == 1,
+    "An LLM-authored event that is not grounded in a durable user event must be rejected.");
+
 await WriteAsync(writer, store, "我喜欢喝拿铁。");
 await WriteAsync(writer, store, "我喜欢喝美式咖啡。");
 await WriteAsync(writer, store, "我喜欢喝美式咖啡。");
@@ -68,6 +73,10 @@ Assert(drinkRecall.Memories[0].RetrievalReason.Contains("semantic=", StringCompa
 MemoryRetrievalResult unrelated = await store.RetrieveAsync("明天的天气和气温如何？", 4, CancellationToken.None);
 Assert(unrelated.Memories.Count == 0, "An unrelated query should not receive a low-relevance memory.");
 
+MemoryRetrievalResult overview = await store.RetrieveAsync("你对我有什么了解啊？", 4, CancellationToken.None);
+Assert(overview.Memories.Any(memory => memory.Kind == "semantic"),
+    "A user-profile overview question should return important active semantic memories.");
+
 MemoryWriter defensiveWriter = new(store, 1, new UnsafeQuestionExtractor());
 MemoryWriteResult rejected = await WriteAsync(defensiveWriter, store, "你喜欢喝什么？");
 Assert(rejected.SemanticWrites == 0 && rejected.RejectedCandidates == 1,
@@ -76,6 +85,8 @@ Assert(rejected.SemanticWrites == 0 && rejected.RejectedCandidates == 1,
 await VerifyEmbeddingFallbackAsync(root);
 await VerifyEmbeddingMigrationAsync(root);
 await VerifyLlmExtractionRoutingAsync(root);
+await VerifyPreviouslyMissedAssertionsAsync(root);
+await VerifyIntegrityRepairAsync(root);
 
 Console.WriteLine("memory phase 4.5 extraction/conflict: question rejection, explicit facts, multi-fact, and versioning passed");
 Console.WriteLine($"test database: {databasePath}");
@@ -183,6 +194,87 @@ static async Task VerifyLlmExtractionRoutingAsync(string root)
         "Only a complex message with failed fast extraction should escalate to the advanced model.");
 }
 
+static async Task VerifyPreviouslyMissedAssertionsAsync(string root)
+{
+    string path = Path.Combine(root, "missed-assertions.sqlite3");
+    using LongTermMemoryStore missedStore = new(path);
+    MemoryWriter sparseWriter = new(missedStore, 20);
+    await WriteAsync(sparseWriter, missedStore, "你好");
+    MemoryWriteResult embeddedQuestion = await WriteAsync(
+        sparseWriter,
+        missedStore,
+        "你知道我特别喜欢喝美式吗？");
+    Assert(embeddedQuestion.Attempted && embeddedQuestion.SemanticWrites == 1,
+        "An explicit self-assertion inside a question must bypass interval scheduling and be stored.");
+
+    PersistedMessage shortAnswer = await missedStore.StoreMessageAsync("user", "冰美式", CancellationToken.None);
+    MemoryWriteResult contextual = await sparseWriter.ConsolidateAsync(
+        shortAnswer,
+        ["assistant: 你平时喜欢喝什么饮料？"],
+        CancellationToken.None);
+    Assert(contextual.Attempted && contextual.SemanticWrites == 1,
+        "A compact answer to a stable-profile question should be interpreted using nearby context.");
+
+    MemoryRetrievalResult recall = await missedStore.RetrieveAsync("你知道我喜欢喝什么吗？", 3, CancellationToken.None);
+    Assert(recall.Memories.Count > 0 && recall.Memories[0].Content.Contains("冰美式", StringComparison.Ordinal),
+        "The contextual answer should be retrievable through slot-aware ranking.");
+
+    const string normalizedJson = """
+        {"schema_version":2,"episodic":[],"semantic":[{"subject":"user","predicate":"preferred_drink","object":"美式咖啡","confidence":0.94,"importance":0.8,"normalized_key":"user|preferred_drink","status":"active"}]}
+        """;
+    MemoryWriter normalizedWriter = new(
+        missedStore,
+        20,
+        new LlmMemoryExtractionProvider(
+            new FixedLlmProvider(normalizedJson),
+            "normalizing-test-model",
+            new RuleBasedMemoryExtractionProvider()));
+    MemoryWriteResult normalized = await WriteAsync(
+        normalizedWriter,
+        missedStore,
+        "你知道我特别喜欢喝美式吗？");
+    Assert(normalized.SemanticWrites == 1,
+        "A concise model normalization with strong source overlap should pass grounding.");
+}
+
+static async Task VerifyIntegrityRepairAsync(string root)
+{
+    string path = Path.Combine(root, "integrity-repair.sqlite3");
+    using LongTermMemoryStore repairStore = new(path);
+    PersistedMessage incomplete = await repairStore.StoreMessageAsync("user", "我不喜欢吃", CancellationToken.None);
+    await repairStore.UpsertEpisodicAsync(
+        new EpisodicMemoryCandidate("用户表示不喜欢吃虚构蛋糕", 0.8, "negative", ["hallucinated"]),
+        incomplete.Id,
+        CancellationToken.None);
+    await repairStore.StoreMessageAsync("assistant", "知道了。", CancellationToken.None);
+    await repairStore.StoreMessageAsync("user", "你知道我特别喜欢喝美式吗？", CancellationToken.None);
+    using (LongTermMemoryStore questionSession = new(path))
+        await questionSession.StoreMessageAsync("assistant", "你平时喜欢吃什么？", CancellationToken.None);
+    using (LongTermMemoryStore greetingSession = new(path))
+        await greetingSession.StoreMessageAsync("user", "hello hello", CancellationToken.None);
+
+    MemoryIntegrityReport first = await new MemoryIntegrityService(repairStore)
+        .RunOnceAsync(CancellationToken.None);
+    Assert(!first.AlreadyApplied && first.InvalidEpisodicRemoved == 1 && first.SemanticFactsRecovered >= 1,
+        "Integrity repair must remove old hallucinated events and backfill skipped explicit facts.");
+
+    await using (SqliteConnection connection = new($"Data Source={path}"))
+    {
+        await connection.OpenAsync();
+        await using SqliteCommand count = connection.CreateCommand();
+        count.CommandText = "SELECT COUNT(*) FROM episodic_memories WHERE content LIKE '%虚构蛋糕%';";
+        Assert(Convert.ToInt32(await count.ExecuteScalarAsync()) == 0,
+            "The invalid historical episodic row must be deleted.");
+        count.CommandText = "SELECT COUNT(*) FROM semantic_memories WHERE object = 'hello hello';";
+        Assert(Convert.ToInt32(await count.ExecuteScalarAsync()) == 0,
+            "Repair must never connect a question and answer across different sessions.");
+    }
+
+    MemoryIntegrityReport second = await new MemoryIntegrityService(repairStore)
+        .RunOnceAsync(CancellationToken.None);
+    Assert(second.AlreadyApplied, "The integrity repair must be idempotent and version-marked.");
+}
+
 sealed class UnsafeQuestionExtractor : IMemoryExtractionProvider
 {
     public Task<MemoryExtractionResponse> ExtractAsync(
@@ -190,6 +282,17 @@ sealed class UnsafeQuestionExtractor : IMemoryExtractionProvider
         CancellationToken cancellationToken) =>
         Task.FromResult(new MemoryExtractionResponse(
             """{"schema_version":2,"episodic":[],"semantic":[{"subject":"user","predicate":"preferred_drink","object":"喝什么","confidence":0.99,"importance":0.9,"normalized_key":"user|preferred_drink","status":"active"}]}""",
+            "unsafe_test",
+            "unsafe_test"));
+}
+
+sealed class UnsafeEpisodicExtractor : IMemoryExtractionProvider
+{
+    public Task<MemoryExtractionResponse> ExtractAsync(
+        MemoryExtractionRequest request,
+        CancellationToken cancellationToken) =>
+        Task.FromResult(new MemoryExtractionResponse(
+            """{"schema_version":2,"episodic":[{"content":"用户表示不喜欢吃虚构蛋糕","importance":0.9,"emotion":"negative","tags":["hallucinated"]}],"semantic":[]}""",
             "unsafe_test",
             "unsafe_test"));
 }

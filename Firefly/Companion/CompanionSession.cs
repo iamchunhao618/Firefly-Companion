@@ -1,6 +1,8 @@
 using Firefly.Companion.LLM;
 using Firefly.Companion.Avatar;
+using Firefly.Companion.Events;
 using Firefly.Companion.Memory;
+using Firefly.Companion.Relationship;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -14,9 +16,17 @@ using Live2DCSharpSDK.WinUI.LApp;
 
 namespace Firefly.Companion;
 
+internal sealed record CompanionTurnRequest(
+    string UserText,
+    IReadOnlyList<ChatMessage>? TransientContext = null,
+    bool PersistToLongTermMemory = true,
+    bool RetainTransientContext = false,
+    bool AllowMemoryConsolidation = true);
+
 internal sealed class CompanionSession : IDisposable
 {
     private static readonly TimeSpan NaturalSegmentPause = TimeSpan.FromMilliseconds(120);
+    private const int RetainedVisualContextTurns = 6;
     private readonly CompanionSettings _settings;
     private readonly ILLMProvider _llmProvider;
     private readonly ILLMProvider? _advancedMemoryProvider;
@@ -25,13 +35,21 @@ internal sealed class CompanionSession : IDisposable
     private readonly LongTermMemoryStore _memoryStore;
     private readonly MemoryWriter _memoryWriter;
     private readonly MemoryDiagnosticsLogger _memoryDiagnostics;
+    private readonly Task<MemoryIntegrityReport> _memoryIntegrityTask;
+    private readonly RelationshipStore _relationshipStore;
+    private readonly RelationshipUpdater _relationshipUpdater;
     private readonly IAvatarIntentPlanner? _avatarIntentPlanner;
     private readonly AvatarDiagnosticsLogger? _avatarDiagnostics;
-    private readonly List<ChatMessage> _history = [];
+    private readonly List<WorkingHistoryEntry> _history = [];
+    private readonly List<RetainedContextEntry> _retainedContexts = [];
     private readonly SemaphoreSlim _turnLock = new(1, 1);
     private readonly SemaphoreSlim _memoryConsolidationLock = new(1, 1);
     private readonly CancellationTokenSource _lifetimeCancellation = new();
     private readonly string _systemPrompt;
+
+    internal event Func<CompanionInteractionCompleted, CancellationToken, Task>? PersistentInteractionCompleted;
+
+    internal bool IsTurnRunning => _turnLock.CurrentCount == 0;
 
     public CompanionSession(
         CompanionSettings settings,
@@ -62,6 +80,8 @@ internal sealed class CompanionSession : IDisposable
             settings.LongTermMemoryDatabasePath,
             embeddingProvider,
             diagnostics: _memoryDiagnostics);
+        _relationshipStore = new RelationshipStore(settings.LongTermMemoryDatabasePath);
+        _relationshipUpdater = new RelationshipUpdater(_relationshipStore);
         if (settings.IsAdvancedLlmConfigured)
         {
             _advancedMemoryProvider = new OpenAICompatibleProvider(
@@ -80,13 +100,14 @@ internal sealed class CompanionSession : IDisposable
                 _advancedMemoryProvider,
                 settings.AdvancedLlmModel),
             _memoryDiagnostics);
+        _memoryIntegrityTask = RunMemoryIntegrityAsync();
         _avatarIntentPlanner = settings.AvatarLlmPlannerEnabled
             ? new LlmAvatarIntentPlanner(llmProvider)
             : null;
         _systemPrompt = LoadSystemPrompt(settings.CharacterConfigPath);
     }
 
-    public async Task SendAsync(
+    public Task SendAsync(
         string userText,
         Func<string, Task> onToken,
         Func<string, Task> onStatus,
@@ -97,6 +118,33 @@ internal sealed class CompanionSession : IDisposable
         Guid? traceTurnId = null,
         long? traceStartedTimestamp = null)
     {
+        return SendAsync(
+            new CompanionTurnRequest(userText),
+            onToken,
+            onStatus,
+            onAvatarBehavior,
+            onAvatarSpeechEnd,
+            playAudio,
+            cancellationToken,
+            traceTurnId,
+            traceStartedTimestamp);
+    }
+
+    public async Task SendAsync(
+        CompanionTurnRequest request,
+        Func<string, Task> onToken,
+        Func<string, Task> onStatus,
+        Func<AvatarBehaviorCommand, Task> onAvatarBehavior,
+        Func<Guid, int, Task> onAvatarSpeechEnd,
+        Func<StreamingPcmBuffer, CancellationToken, Task<TimeSpan>> playAudio,
+        CancellationToken cancellationToken,
+        Guid? traceTurnId = null,
+        long? traceStartedTimestamp = null)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        string userText = request.UserText.Trim();
+        if (userText.Length == 0)
+            throw new ArgumentException("The companion turn text cannot be empty.", nameof(request));
         if (!await _turnLock.WaitAsync(0, cancellationToken))
             throw new InvalidOperationException("A companion turn is already running.");
 
@@ -113,12 +161,46 @@ internal sealed class CompanionSession : IDisposable
             true);
         try
         {
+            await _memoryIntegrityTask.WaitAsync(cancellationToken);
             PersistedMessage? persistedUserMessage = null;
             MemoryRetrievalResult retrieval = MemoryRetrievalResult.Empty;
             List<ChatMessage> messages = [new("system", _systemPrompt)];
             try
             {
-                persistedUserMessage = await _memoryStore.StoreMessageAsync("user", userText, cancellationToken);
+                RelationshipState relationship = await _relationshipUpdater.GetCurrentStateAsync(cancellationToken);
+                messages.Add(RelationshipContext.Build(relationship));
+                await TraceAsync(
+                    turnId,
+                    turnStarted,
+                    "RELATIONSHIP",
+                    "context_loaded",
+                    new Dictionary<string, object?>
+                    {
+                        ["interaction_count"] = relationship.InteractionCount,
+                        ["active_days"] = relationship.ActiveDays
+                    });
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                await TraceAsync(
+                    turnId,
+                    turnStarted,
+                    "RELATIONSHIP",
+                    "error",
+                    new Dictionary<string, object?>
+                    {
+                        ["operation"] = "load_context",
+                        ["message"] = ex.Message
+                    });
+            }
+            try
+            {
+                if (request.PersistToLongTermMemory)
+                    persistedUserMessage = await _memoryStore.StoreMessageAsync("user", userText, cancellationToken);
                 retrieval = await _memoryStore.RetrieveAsync(userText, _settings.MemoryRetrievalLimit, cancellationToken);
                 if (retrieval.Memories.Count > 0)
                     messages.Add(new ChatMessage("system", MemoryPromptComposer.BuildUntrustedReference(retrieval.Memories)));
@@ -143,7 +225,10 @@ internal sealed class CompanionSession : IDisposable
                     new Dictionary<string, object?> { ["operation"] = "store_or_retrieve", ["message"] = ex.Message });
             }
 
-            messages.AddRange(_history);
+            messages.AddRange(_retainedContexts.Select(entry => entry.Message));
+            if (request.TransientContext is not null)
+                messages.AddRange(request.TransientContext);
+            messages.AddRange(_history.Select(entry => entry.Message));
             messages.Add(new ChatMessage("user", userText));
             await TraceAsync(
                 turnId,
@@ -292,17 +377,30 @@ internal sealed class CompanionSession : IDisposable
             string assistantText = reply.ToString().Trim();
             if (assistantText.Length > 0)
             {
-                _history.Add(new ChatMessage("user", userText));
-                _history.Add(new ChatMessage("assistant", assistantText));
+                _history.Add(new WorkingHistoryEntry(
+                    new ChatMessage("user", userText),
+                    request.PersistToLongTermMemory && request.AllowMemoryConsolidation));
+                _history.Add(new WorkingHistoryEntry(
+                    new ChatMessage("assistant", assistantText),
+                    request.PersistToLongTermMemory && request.AllowMemoryConsolidation));
                 TrimHistory();
+                AgeRetainedContexts();
+                if (request.RetainTransientContext && request.TransientContext is { Count: > 0 })
+                {
+                    _retainedContexts.Clear();
+                    _retainedContexts.AddRange(request.TransientContext.Select(
+                        message => new RetainedContextEntry(message, RetainedVisualContextTurns)));
+                }
                 try
                 {
-                    await _memoryStore.StoreMessageAsync("assistant", assistantText, cancellationToken);
-                    if (persistedUserMessage is not null)
+                    if (request.PersistToLongTermMemory)
+                        await _memoryStore.StoreMessageAsync("assistant", assistantText, cancellationToken);
+                    if (persistedUserMessage is not null && request.AllowMemoryConsolidation)
                     {
                         IReadOnlyList<string> recentConversation = _history
+                            .Where(entry => entry.MemoryEligible)
                             .TakeLast(8)
-                            .Select(message => $"{message.Role}: {message.Content}")
+                            .Select(entry => $"{entry.Message.Role}: {entry.Message.Content}")
                             .ToList();
                         _ = ConsolidateMemoryInBackgroundAsync(
                             persistedUserMessage,
@@ -323,6 +421,53 @@ internal sealed class CompanionSession : IDisposable
                         "MEMORY",
                         "error",
                         new Dictionary<string, object?> { ["operation"] = "store_or_consolidate", ["message"] = ex.Message });
+                }
+
+                if (request.PersistToLongTermMemory)
+                {
+                    try
+                    {
+                        RelationshipUpdateResult relationshipUpdate =
+                            await _relationshipUpdater.ProcessCompletedTurnAsync(userText, cancellationToken);
+                        await TraceAsync(
+                            turnId,
+                            turnStarted,
+                            "RELATIONSHIP",
+                            "turn_evaluated",
+                            new Dictionary<string, object?>
+                            {
+                                ["events"] = relationshipUpdate.Events.Select(item => item.Kind).ToArray(),
+                                ["event_count"] = relationshipUpdate.Events.Count,
+                                ["interaction_count"] = relationshipUpdate.State.InteractionCount
+                            });
+                        if (persistedUserMessage is not null)
+                        {
+                            await NotifyPersistentInteractionCompletedAsync(
+                                new CompanionInteractionCompleted(
+                                    persistedUserMessage.Id,
+                                    userText,
+                                    DateTimeOffset.UtcNow,
+                                    relationshipUpdate.Events),
+                                cancellationToken);
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        await TraceAsync(
+                            turnId,
+                            turnStarted,
+                            "RELATIONSHIP",
+                            "error",
+                            new Dictionary<string, object?>
+                            {
+                                ["operation"] = "update_after_turn",
+                                ["message"] = ex.Message
+                            });
+                    }
                 }
             }
             await onStatus("就绪");
@@ -738,11 +883,140 @@ internal sealed class CompanionSession : IDisposable
         }
     }
 
+    private async Task<MemoryIntegrityReport> RunMemoryIntegrityAsync()
+    {
+        try
+        {
+            return await new MemoryIntegrityService(_memoryStore, _memoryDiagnostics)
+                .RunOnceAsync(_lifetimeCancellation.Token);
+        }
+        catch (OperationCanceledException) when (_lifetimeCancellation.IsCancellationRequested)
+        {
+            return new(true, 0, 0, 0, 0);
+        }
+        catch (Exception ex)
+        {
+            _memoryDiagnostics.Record("integrity_repair_failed", null, new Dictionary<string, object?>
+            {
+                ["error_type"] = ex.GetType().Name,
+                ["message"] = ex.Message
+            });
+            return new(true, 0, 0, 0, 0);
+        }
+    }
+
     private void TrimHistory()
     {
         int excess = _history.Count - _settings.HistoryMessageLimit;
         if (excess > 0)
             _history.RemoveRange(0, excess);
+    }
+
+    internal Task<RelationshipState> GetRelationshipStateAsync(CancellationToken cancellationToken) =>
+        _relationshipUpdater.GetCurrentStateAsync(cancellationToken);
+
+    internal async Task<CompanionEventContextData> GetEventContextAsync(CancellationToken cancellationToken)
+    {
+        await _memoryIntegrityTask.WaitAsync(cancellationToken);
+        RelationshipState relationship = await _relationshipUpdater.GetCurrentStateAsync(cancellationToken);
+        IReadOnlyList<MemoryEventCandidate> memories = await _memoryStore.GetEventCandidatesAsync(100, cancellationToken);
+        return new(relationship, memories);
+    }
+
+    internal async Task<ProactiveCompositionResult> TryComposeProactiveEventAsync(
+        CompanionEventRecord eventRecord,
+        CancellationToken cancellationToken)
+    {
+        if (!await _turnLock.WaitAsync(0, cancellationToken))
+            return ProactiveCompositionResult.Busy;
+        try
+        {
+            await _memoryIntegrityTask.WaitAsync(cancellationToken);
+            RelationshipState relationship = await _relationshipUpdater.GetCurrentStateAsync(cancellationToken);
+            List<ChatMessage> messages = [new("system", _systemPrompt), RelationshipContext.Build(relationship)];
+            messages.AddRange(_history.TakeLast(8).Select(entry => entry.Message));
+            messages.Add(EventComposer.BuildInstruction(eventRecord));
+            messages.Add(new ChatMessage(
+                "user",
+                "请根据上面的主动事件上下文，以流萤身份生成一句自然、简短、低打扰的话。"));
+
+            StringBuilder content = new();
+            await foreach (string token in _llmProvider.StreamChatAsync(messages, cancellationToken))
+                content.Append(token);
+            string text = content.ToString().Trim();
+            if (text.Length == 0)
+                return new(false, string.Empty, "LLM 没有生成可显示内容");
+
+            // Keep only the assistant side in working context so a user's
+            // follow-up can refer to the bubble without fabricating a user
+            // turn or making the event eligible for durable memory.
+            _history.Add(new WorkingHistoryEntry(new ChatMessage("assistant", text), false));
+            TrimHistory();
+            return new(true, text, "生成完成");
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return new(false, string.Empty, $"主动内容生成失败：{ex.Message}");
+        }
+        finally
+        {
+            _turnLock.Release();
+        }
+    }
+
+    private async Task NotifyPersistentInteractionCompletedAsync(
+        CompanionInteractionCompleted interaction,
+        CancellationToken cancellationToken)
+    {
+        Delegate[] handlers = PersistentInteractionCompleted?.GetInvocationList() ?? [];
+        foreach (Delegate handler in handlers)
+        {
+            try
+            {
+                await ((Func<CompanionInteractionCompleted, CancellationToken, Task>)handler)(interaction, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _memoryDiagnostics.Record("event_interaction_notification_failed", interaction.SourceMessageId, new Dictionary<string, object?>
+                {
+                    ["message"] = ex.Message
+                });
+            }
+        }
+    }
+
+    private void AgeRetainedContexts()
+    {
+        for (int index = _retainedContexts.Count - 1; index >= 0; index--)
+        {
+            RetainedContextEntry entry = _retainedContexts[index];
+            entry.RemainingTurns--;
+            if (entry.RemainingTurns <= 0)
+                _retainedContexts.RemoveAt(index);
+        }
+    }
+
+    private sealed record WorkingHistoryEntry(ChatMessage Message, bool MemoryEligible);
+
+    private sealed class RetainedContextEntry
+    {
+        public ChatMessage Message { get; }
+
+        public int RemainingTurns { get; set; }
+
+        public RetainedContextEntry(ChatMessage message, int remainingTurns)
+        {
+            Message = message;
+            RemainingTurns = remainingTurns;
+        }
     }
 
     private static string LoadSystemPrompt(string path)
@@ -768,6 +1042,7 @@ internal sealed class CompanionSession : IDisposable
         if (_advancedMemoryProvider is IDisposable advancedDisposable)
             advancedDisposable.Dispose();
         _ttsClient.Dispose();
+        _relationshipStore.Dispose();
         _memoryStore.Dispose();
         _memoryDiagnostics.Dispose();
         _turnLock.Dispose();

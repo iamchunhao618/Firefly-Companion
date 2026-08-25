@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\Firefly\Companion\Tools\ToolModels.cs" Link="Tools\ToolModels.cs" />
+    <Compile Include="..\..\Firefly\Companion\Tools\ICompanionTool.cs" Link="Tools\ICompanionTool.cs" />
+    <Compile Include="..\..\Firefly\Companion\Tools\ToolRegistry.cs" Link="Tools\ToolRegistry.cs" />
+    <Compile Include="..\..\Firefly\Companion\Tools\ToolPermissionStore.cs" Link="Tools\ToolPermissionStore.cs" />
+    <Compile Include="..\..\Firefly\Companion\Tools\ToolDiagnostics.cs" Link="Tools\ToolDiagnostics.cs" />
+    <Compile Include="..\..\Firefly\Companion\Tools\ToolExecutor.cs" Link="Tools\ToolExecutor.cs" />
+    <Compile Include="..\..\Firefly\Companion\Tools\ToolRouter.cs" Link="Tools\ToolRouter.cs" />
+    <Compile Include="..\..\Firefly\Companion\Tools\ToolContextComposer.cs" Link="Tools\ToolContextComposer.cs" />
+    <Compile Include="..\..\Firefly\Companion\Tools\Search\ISearchProvider.cs" Link="Tools\Search\ISearchProvider.cs" />
+    <Compile Include="..\..\Firefly\Companion\Tools\Search\GlmSearchProvider.cs" Link="Tools\Search\GlmSearchProvider.cs" />
+    <Compile Include="..\..\Firefly\Companion\Tools\Search\WebSearchTool.cs" Link="Tools\Search\WebSearchTool.cs" />
+    <Compile Include="..\..\Firefly\Companion\Tools\Time\TimeTool.cs" Link="Tools\Time\TimeTool.cs" />
+    <Compile Include="..\..\Firefly\Companion\Tools\Weather\IWeatherProvider.cs" Link="Tools\Weather\IWeatherProvider.cs" />
+    <Compile Include="..\..\Firefly\Companion\Tools\Weather\OpenMeteoWeatherProvider.cs" Link="Tools\Weather\OpenMeteoWeatherProvider.cs" />
+    <Compile Include="..\..\Firefly\Companion\Tools\Weather\WeatherTool.cs" Link="Tools\Weather\WeatherTool.cs" />
+    <Compile Include="..\..\Firefly\Companion\Tools\Calendar\ICalendarProvider.cs" Link="Tools\Calendar\ICalendarProvider.cs" />
+    <Compile Include="..\..\Firefly\Companion\Tools\Calendar\IcsCalendarProvider.cs" Link="Tools\Calendar\IcsCalendarProvider.cs" />
+    <Compile Include="..\..\Firefly\Companion\Tools\Calendar\CalendarTool.cs" Link="Tools\Calendar\CalendarTool.cs" />
+  </ItemGroup>
+</Project>

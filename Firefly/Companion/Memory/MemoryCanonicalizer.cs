@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Firefly.Companion.Memory;
 
@@ -10,6 +11,7 @@ internal static class MemoryCanonicalizer
         {
             ["name"] = "name",
             ["称呼"] = "name",
+            ["名字"] = "name",
             ["project"] = "current_project",
             ["current_project"] = "current_project",
             ["近期项目"] = "current_project",
@@ -18,17 +20,49 @@ internal static class MemoryCanonicalizer
             ["disliked_drink"] = "disliked_drink",
             ["不喜欢的饮料"] = "disliked_drink",
             ["preferred_food"] = "preferred_food",
+            ["喜欢的食物"] = "preferred_food",
             ["disliked_food"] = "disliked_food",
+            ["不喜欢的食物"] = "disliked_food",
             ["preferred_software"] = "preferred_software",
+            ["喜欢使用的软件"] = "preferred_software",
             ["preference"] = "preference",
             ["偏好"] = "preference",
             ["dislike"] = "dislike",
-            ["不偏好"] = "dislike"
+            ["不偏好"] = "dislike",
+            ["location"] = "location",
+            ["所在地"] = "location",
+            ["来自"] = "location",
+            ["occupation"] = "occupation",
+            ["职业"] = "occupation",
+            ["工作"] = "occupation",
+            ["birthday"] = "birthday",
+            ["生日"] = "birthday",
+            ["hobby"] = "hobby",
+            ["爱好"] = "hobby",
+            ["interest"] = "interest",
+            ["兴趣"] = "interest",
+            ["goal"] = "goal",
+            ["目标"] = "goal",
+            ["important_fact"] = "important_fact",
+            ["重要信息"] = "important_fact"
         };
+
+    private static readonly HashSet<string> ValueScopedPredicates = new(StringComparer.Ordinal)
+    {
+        "preference", "dislike", "hobby", "interest", "goal", "important_fact"
+    };
 
     public static bool TryNormalize(
         SemanticMemoryCandidate candidate,
         string sourceText,
+        out SemanticMemoryCandidate normalized,
+        out string reason) =>
+        TryNormalize(candidate, sourceText, [], out normalized, out reason);
+
+    public static bool TryNormalize(
+        SemanticMemoryCandidate candidate,
+        string sourceText,
+        IReadOnlyList<string> recentConversation,
         out SemanticMemoryCandidate normalized,
         out string reason)
     {
@@ -57,22 +91,21 @@ internal static class MemoryCanonicalizer
             reason = "semantic_object_is_question_like_or_low_signal";
             return false;
         }
+
+        bool contextualAnswer = IsContextualAnswer(sourceText, predicate, recentConversation);
         if (IsQuestionLike(sourceText) && !HasExplicitSelfAssertion(sourceText))
         {
             reason = "question_without_explicit_self_assertion";
             return false;
         }
-        if (!sourceText.Contains(value, StringComparison.OrdinalIgnoreCase))
+        if (!HasPredicateEvidence(sourceText, predicate) && !contextualAnswer)
         {
-            reason = "semantic_object_is_not_grounded_in_source_message";
+            reason = "semantic_predicate_is_not_grounded_in_source_message";
             return false;
         }
-
-        string normalizedKey = $"{subject}|{predicate}";
-        if (!string.IsNullOrWhiteSpace(candidate.NormalizedKey) &&
-            !string.Equals(candidate.NormalizedKey.Trim(), normalizedKey, StringComparison.OrdinalIgnoreCase))
+        if (!IsObjectGrounded(sourceText, value, predicate) && !contextualAnswer)
         {
-            reason = "normalized_key_does_not_match_canonical_fact_slot";
+            reason = "semantic_object_is_not_grounded_in_source_message";
             return false;
         }
         if (!string.Equals(candidate.Status, "active", StringComparison.Ordinal))
@@ -86,10 +119,80 @@ internal static class MemoryCanonicalizer
             Subject = subject,
             Predicate = predicate,
             Object = value,
-            NormalizedKey = normalizedKey,
+            NormalizedKey = BuildNormalizedKey(subject, predicate, value),
             Status = "active"
         };
         return true;
+    }
+
+    public static bool TryNormalizeEpisodic(
+        EpisodicMemoryCandidate candidate,
+        string sourceText,
+        out EpisodicMemoryCandidate normalized,
+        out string reason)
+    {
+        normalized = candidate;
+        reason = string.Empty;
+        string source = TrimPunctuation(sourceText);
+        if (source.Length is < 8 or > 500 || !LooksLikeDurableEvent(source))
+        {
+            reason = "episodic_memory_is_not_a_grounded_durable_event";
+            return false;
+        }
+
+        string emotion = candidate.Emotion.Trim().ToLowerInvariant() switch
+        {
+            "positive" => "positive",
+            "negative" => "negative",
+            _ => "neutral"
+        };
+        normalized = candidate with
+        {
+            // Store the user's own statement, never an LLM-authored summary.
+            Content = source,
+            Importance = Math.Clamp(candidate.Importance, 0.45, 1),
+            Emotion = emotion,
+            Tags = candidate.Tags
+                .Select(tag => tag.Trim())
+                .Where(tag => tag.Length is > 0 and <= 48)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(12)
+                .ToArray()
+        };
+        return true;
+    }
+
+    public static bool LooksLikeMemoryBearing(
+        string text,
+        IReadOnlyList<string> recentConversation)
+    {
+        string value = text.Trim();
+        if (value.Length < 2 || IsLowSignalObject(value))
+            return false;
+        if (LooksLikeDurableEvent(value) || HasExplicitSelfAssertion(value))
+            return true;
+        return PredicateAliases.Values
+            .Distinct(StringComparer.Ordinal)
+            .Any(predicate => IsContextualAnswer(value, predicate, recentConversation));
+    }
+
+    public static bool LooksLikeDurableEvent(string text)
+    {
+        string value = text.Trim();
+        if (value.Length < 8)
+            return false;
+        bool hasEvent = value.Contains("终于", StringComparison.Ordinal) ||
+                        value.Contains("完成了", StringComparison.Ordinal) ||
+                        value.Contains("做完了", StringComparison.Ordinal) ||
+                        value.Contains("解决了", StringComparison.Ordinal) ||
+                        value.Contains("通过了", StringComparison.Ordinal) ||
+                        value.Contains("拿到了", StringComparison.Ordinal) ||
+                        value.Contains("毕业了", StringComparison.Ordinal) ||
+                        value.Contains("成功了", StringComparison.Ordinal) ||
+                        value.Contains("第一次", StringComparison.Ordinal);
+        if (!hasEvent)
+            return false;
+        return value.Contains('我') || value.StartsWith("终于", StringComparison.Ordinal);
     }
 
     public static string DisplayPredicate(string predicate) => predicate switch
@@ -103,6 +206,13 @@ internal static class MemoryCanonicalizer
         "preferred_software" => "喜欢使用的软件",
         "preference" => "偏好",
         "dislike" => "不喜欢",
+        "location" => "所在地",
+        "occupation" => "职业",
+        "birthday" => "生日",
+        "hobby" => "爱好",
+        "interest" => "兴趣",
+        "goal" => "目标",
+        "important_fact" => "重要信息",
         _ => predicate
     };
 
@@ -125,28 +235,170 @@ internal static class MemoryCanonicalizer
         if ((query.Contains("项目", StringComparison.Ordinal) || query.Contains("在做什么", StringComparison.Ordinal)) &&
             predicate == "current_project")
             return 1;
-        if ((query.Contains("名字", StringComparison.Ordinal) || query.Contains("叫我", StringComparison.Ordinal)) &&
+        if ((query.Contains("名字", StringComparison.Ordinal) || query.Contains("称呼", StringComparison.Ordinal) || query.Contains("叫我", StringComparison.Ordinal)) &&
             predicate == "name")
             return 1;
         if ((query.Contains("软件", StringComparison.Ordinal) || query.Contains("编辑器", StringComparison.Ordinal)) &&
             predicate == "preferred_software")
             return 1;
+        if ((query.Contains("住", StringComparison.Ordinal) || query.Contains("来自", StringComparison.Ordinal) || query.Contains("哪里人", StringComparison.Ordinal)) &&
+            predicate == "location")
+            return 1;
+        if ((query.Contains("工作", StringComparison.Ordinal) || query.Contains("职业", StringComparison.Ordinal) || query.Contains("做什么的", StringComparison.Ordinal)) &&
+            predicate == "occupation")
+            return 1;
+        if (query.Contains("生日", StringComparison.Ordinal) && predicate == "birthday")
+            return 1;
+        if ((query.Contains("爱好", StringComparison.Ordinal) || query.Contains("兴趣", StringComparison.Ordinal)) &&
+            predicate is "hobby" or "interest" or "preference")
+            return 1;
+        if ((query.Contains("目标", StringComparison.Ordinal) || query.Contains("计划", StringComparison.Ordinal)) && predicate == "goal")
+            return 1;
         if ((query.Contains("喜欢", StringComparison.Ordinal) || query.Contains("偏好", StringComparison.Ordinal)) &&
-            predicate is "preference" or "preferred_food" or "preferred_drink" or "preferred_software")
+            predicate is "preference" or "preferred_food" or "preferred_drink" or "preferred_software" or "hobby" or "interest")
             return 0.75;
         return 0;
     }
+
+    public static bool IsOverviewQuery(string query) =>
+        query.Contains("了解我", StringComparison.Ordinal) ||
+        query.Contains("关于我", StringComparison.Ordinal) ||
+        query.Contains("记得我什么", StringComparison.Ordinal) ||
+        query.Contains("知道我什么", StringComparison.Ordinal) ||
+        query.Contains("对我有什么了解", StringComparison.Ordinal);
+
+    private static string BuildNormalizedKey(string subject, string predicate, string value)
+    {
+        if (!ValueScopedPredicates.Contains(predicate))
+            return $"{subject}|{predicate}";
+        string valueKey = new(value
+            .ToLowerInvariant()
+            .Where(char.IsLetterOrDigit)
+            .Take(80)
+            .ToArray());
+        return $"{subject}|{predicate}|{valueKey}";
+    }
+
+    private static bool HasPredicateEvidence(string text, string predicate)
+    {
+        bool self = text.Contains('我');
+        return predicate switch
+        {
+            "name" => text.Contains("我叫", StringComparison.Ordinal) ||
+                      text.Contains("我的名字", StringComparison.Ordinal) ||
+                      text.Contains("叫我", StringComparison.Ordinal),
+            "current_project" => self && ContainsAny(text, ["在做", "开发", "研究", "项目", "设计"]),
+            "preferred_drink" => self && ContainsAny(text, ["喜欢喝", "爱喝", "常喝", "首选", "最喜欢的饮料"]),
+            "disliked_drink" => self && (ContainsAny(text, ["不喜欢喝", "讨厌喝", "不喝"]) ||
+                                           text.Contains("不太喜欢", StringComparison.Ordinal) && text.Contains("饮料", StringComparison.Ordinal)),
+            "preferred_food" => self && ContainsAny(text, ["喜欢吃", "爱吃", "常吃", "最喜欢的食物"]),
+            "disliked_food" => self && ContainsAny(text, ["不喜欢吃", "讨厌吃", "不吃"]),
+            "preferred_software" => self && ContainsAny(text, ["喜欢用", "喜欢使用", "常用", "一直用"]),
+            "location" => self && ContainsAny(text, ["住在", "来自", "搬到", "定居"]),
+            "occupation" => self && ContainsAny(text, ["职业", "工作是", "从事", "上班", "学生"]),
+            "birthday" => self && text.Contains("生日", StringComparison.Ordinal),
+            "hobby" => self && ContainsAny(text, ["爱好", "平时喜欢", "业余喜欢"]),
+            "interest" => self && ContainsAny(text, ["感兴趣", "兴趣", "关注"]),
+            "goal" => self && ContainsAny(text, ["目标", "打算", "计划", "希望以后"]),
+            "preference" => self && ContainsAny(text, ["喜欢", "偏好", "首选"]),
+            "dislike" => self && ContainsAny(text, ["不喜欢", "讨厌", "不想"]),
+            "important_fact" => self && ContainsAny(text, ["对我很重要", "请记住", "需要记得"]),
+            _ => false
+        };
+    }
+
+    private static bool IsContextualAnswer(
+        string sourceText,
+        string predicate,
+        IReadOnlyList<string> recentConversation)
+    {
+        string value = TrimPunctuation(sourceText);
+        if (value.Length is < 1 or > 48 || value.Contains('？') || value.Contains('?') || value.Contains('我') || value.Contains('你'))
+            return false;
+
+        int currentIndex = -1;
+        for (int index = recentConversation.Count - 1; index >= 0; index--)
+        {
+            if (recentConversation[index].StartsWith("user:", StringComparison.OrdinalIgnoreCase) &&
+                recentConversation[index].Contains(value, StringComparison.Ordinal))
+            {
+                currentIndex = index;
+                break;
+            }
+        }
+        string? context = currentIndex > 0
+            ? recentConversation[currentIndex - 1]
+            : recentConversation.LastOrDefault();
+        if (context is null ||
+            !context.StartsWith("assistant:", StringComparison.OrdinalIgnoreCase) ||
+            !context.Contains('？') && !context.Contains('?'))
+            return false;
+        return predicate switch
+        {
+            "name" => ContainsAny(context, ["怎么称呼", "叫什么", "名字"]),
+            "preferred_drink" => ContainsAny(context, ["喜欢喝", "什么饮料", "喝什么", "喝冰的", "喝热的", "冰的还是", "热的还是"]),
+            "disliked_drink" => ContainsAny(context, ["不喜欢喝", "不喝什么", "讨厌什么饮料"]),
+            "preferred_food" => ContainsAny(context, ["喜欢吃", "什么食物", "吃什么"]),
+            "disliked_food" => ContainsAny(context, ["不喜欢吃", "不吃什么", "讨厌什么食物"]),
+            "preferred_software" => ContainsAny(context, ["喜欢用什么", "常用软件", "什么编辑器"]),
+            "location" => ContainsAny(context, ["住在哪里", "哪里人", "来自哪里"]),
+            "occupation" => ContainsAny(context, ["什么工作", "什么职业", "做什么的"]),
+            "birthday" => context.Contains("生日", StringComparison.Ordinal),
+            "hobby" or "interest" => ContainsAny(context, ["爱好", "兴趣", "平时喜欢做什么"]),
+            "goal" => ContainsAny(context, ["目标", "计划"]),
+            _ => false
+        };
+    }
+
+    private static bool IsObjectGrounded(string sourceText, string value, string predicate)
+    {
+        string source = NormalizeComparable(sourceText);
+        string candidate = NormalizeComparable(value);
+        if (candidate.Length == 0)
+            return false;
+        if (source.Contains(candidate, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!HasPredicateEvidence(sourceText, predicate) || candidate.Length < 3)
+            return false;
+        int longest = LongestCommonSubstringLength(source, candidate);
+        int minimum = Math.Max(2, (int)Math.Ceiling(candidate.Length * 0.5));
+        return longest >= minimum;
+    }
+
+    private static int LongestCommonSubstringLength(string left, string right)
+    {
+        int[] previous = new int[right.Length + 1];
+        int best = 0;
+        foreach (char leftCharacter in left)
+        {
+            int[] current = new int[right.Length + 1];
+            for (int index = 1; index <= right.Length; index++)
+            {
+                if (char.ToLowerInvariant(leftCharacter) != char.ToLowerInvariant(right[index - 1]))
+                    continue;
+                current[index] = previous[index - 1] + 1;
+                best = Math.Max(best, current[index]);
+            }
+            previous = current;
+        }
+        return best;
+    }
+
+    private static string NormalizeComparable(string value) => new(value
+        .ToLowerInvariant()
+        .Where(char.IsLetterOrDigit)
+        .ToArray());
 
     private static string TrimLeadingRelationVerb(string predicate, string value)
     {
         string[] prefixes = predicate switch
         {
-            "preferred_drink" or "disliked_drink" => ["喜欢喝", "不喜欢喝", "喝"],
-            "preferred_food" or "disliked_food" => ["喜欢吃", "不喜欢吃", "吃"],
-            "preferred_software" => ["喜欢使用", "喜欢用", "使用", "用"],
+            "preferred_drink" or "disliked_drink" => ["特别喜欢喝", "平时喜欢喝", "比较喜欢喝", "很喜欢喝", "喜欢喝", "不喜欢喝", "讨厌喝", "喝"],
+            "preferred_food" or "disliked_food" => ["特别喜欢吃", "平时喜欢吃", "比较喜欢吃", "很喜欢吃", "喜欢吃", "不喜欢吃", "讨厌吃", "吃"],
+            "preferred_software" => ["喜欢使用", "喜欢用", "平时用", "使用", "用"],
             _ => []
         };
-        foreach (string prefix in prefixes)
+        foreach (string prefix in prefixes.OrderByDescending(item => item.Length))
         {
             if (value.StartsWith(prefix, StringComparison.Ordinal))
                 return value[prefix.Length..].Trim();
@@ -155,11 +407,13 @@ internal static class MemoryCanonicalizer
     }
 
     private static bool HasExplicitSelfAssertion(string text) =>
-        text.Contains("我喜欢", StringComparison.Ordinal) ||
-        text.Contains("我平时喜欢", StringComparison.Ordinal) ||
-        text.Contains("我不喜欢", StringComparison.Ordinal) ||
-        text.Contains("我正在", StringComparison.Ordinal) ||
-        text.Contains("我叫", StringComparison.Ordinal);
+        text.Contains('我') && ContainsAny(text,
+        [
+            "我叫", "我的名字", "叫我", "我喜欢", "我特别喜欢", "我平时喜欢", "我比较喜欢",
+            "我不喜欢", "我讨厌", "我正在", "我在做", "我最近", "我住在", "我来自",
+            "我的生日", "我的工作", "我的职业", "我的爱好", "我的目标", "我打算", "我计划",
+            "我完成了", "我做完了", "我解决了", "我通过了", "我拿到了", "我毕业了", "我成功了"
+        ]);
 
     private static bool IsQuestionLike(string text) =>
         text.Contains('？') || text.Contains('?') ||
@@ -171,8 +425,18 @@ internal static class MemoryCanonicalizer
         text.EndsWith("呢", StringComparison.Ordinal);
 
     private static bool IsLowSignalObject(string value) =>
-        value is "这个" or "那个" or "东西" or "都行" or "随便" or "不知道" or "没有";
+        value is "这个" or "那个" or "东西" or "都行" or "随便" or "不知道" or "没有" or
+        "吃" or "喝" or "用" or "做" or
+        "哈哈" or "哈哈哈" or "行" or "好" or "好的" or "嗯" or "嗯嗯" or "谢谢";
 
-    private static string TrimPunctuation(string value) =>
-        value.Trim().Trim('“', '”', '\'', '"').TrimEnd('。', '！', '？', '!', '?', '，', ',', '；', ';');
+    private static bool ContainsAny(string text, IEnumerable<string> markers) =>
+        markers.Any(marker => text.Contains(marker, StringComparison.OrdinalIgnoreCase));
+
+    private static string TrimPunctuation(string value)
+    {
+        string result = value.Trim().Trim('“', '”', '\'', '"').TrimEnd('。', '！', '？', '!', '?', '，', ',', '；', ';');
+        while (result.EndsWith("吗", StringComparison.Ordinal) || result.EndsWith("嘛", StringComparison.Ordinal) || result.EndsWith("呢", StringComparison.Ordinal))
+            result = result[..^1].TrimEnd();
+        return result;
+    }
 }

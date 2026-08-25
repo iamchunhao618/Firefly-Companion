@@ -1,0 +1,762 @@
+using Firefly.Companion.Events;
+using Firefly.Companion.Memory;
+using Firefly.Companion.Relationship;
+using Microsoft.Win32;
+using System.Globalization;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+
+namespace Firefly.RelationshipLab;
+
+public partial class MainWindow : Window
+{
+    private RelationshipStore? _relationshipStore;
+    private MemoryLabStore? _memoryStore;
+    private EventStore? _eventStore;
+    private RelationshipState? _state;
+    private MemoryLabItem? _selectedMemory;
+    private CompanionEventRecord? _selectedEvent;
+    private bool _updatingControls;
+    private bool _updatingMemoryEditor;
+    private bool _preserveNoInteraction;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        DatabasePathBox.Text = LocateDefaultDatabase();
+        Loaded += async (_, _) => await LoadDatabaseAsync();
+    }
+
+    private async void Browse_Click(object sender, RoutedEventArgs e)
+    {
+        OpenFileDialog dialog = new()
+        {
+            Title = "选择 Firefly SQLite 数据库",
+            Filter = "SQLite database (*.sqlite3;*.db)|*.sqlite3;*.db|All files (*.*)|*.*",
+            CheckFileExists = false,
+            FileName = Path.GetFileName(DatabasePathBox.Text),
+            InitialDirectory = Directory.Exists(Path.GetDirectoryName(DatabasePathBox.Text))
+                ? Path.GetDirectoryName(DatabasePathBox.Text)
+                : null
+        };
+        if (dialog.ShowDialog(this) != true)
+            return;
+        DatabasePathBox.Text = dialog.FileName;
+        await LoadDatabaseAsync();
+    }
+
+    private async void Reload_Click(object sender, RoutedEventArgs e) => await LoadDatabaseAsync();
+
+    private async Task LoadDatabaseAsync()
+    {
+        try
+        {
+            SetBusy("正在读取 Firefly 的关系状态与长期记忆…");
+            string path = Path.GetFullPath(DatabasePathBox.Text.Trim());
+            RelationshipStore relationshipCandidate = new(path);
+            MemoryLabStore memoryCandidate = new(path);
+            EventStore eventCandidate = new(path);
+            RelationshipState state = await relationshipCandidate.GetAsync(CancellationToken.None);
+            await memoryCandidate.GetSummaryAsync(CancellationToken.None);
+            await eventCandidate.GetRecentAsync(1, CancellationToken.None);
+
+            _relationshipStore?.Dispose();
+            _eventStore?.Dispose();
+            _relationshipStore = relationshipCandidate;
+            _memoryStore = memoryCandidate;
+            _eventStore = eventCandidate;
+            _state = state;
+            DatabasePathBox.Text = path;
+            ApplyState(state);
+            await RefreshMemoryAsync();
+            await RefreshEventHistoryAsync();
+            StatusText.Text = $"已连接 · {path}";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"连接失败：{ex.Message}";
+        }
+    }
+
+    private async void Save_Click(object sender, RoutedEventArgs e)
+    {
+        if (_relationshipStore is null || _state is null)
+        {
+            StatusText.Text = "请先连接数据库。";
+            return;
+        }
+        try
+        {
+            SetBusy("正在保存关系状态…");
+            int interactionCount = ParseNonNegativeInt(InteractionCountBox.Text, "Interaction count");
+            int activeDays = ParseNonNegativeInt(ActiveDaysBox.Text, "Active days");
+            double daysSinceInteraction = ParseNonNegativeDouble(DaysSinceInteractionBox.Text, "离线天数");
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            DateTimeOffset? lastInteraction = _preserveNoInteraction && interactionCount == 0 && daysSinceInteraction == 0
+                ? null
+                : now - TimeSpan.FromDays(Math.Min(daysSinceInteraction, 36500));
+            RelationshipState edited = (_state with
+            {
+                Familiarity = FamiliaritySlider.Value,
+                Trust = TrustSlider.Value,
+                Comfort = ComfortSlider.Value,
+                Playfulness = PlayfulnessSlider.Value,
+                Attachment = AttachmentSlider.Value,
+                InteractionCount = interactionCount,
+                ActiveDays = activeDays,
+                LastInteractionAt = lastInteraction,
+                LastDecayAt = lastInteraction ?? now,
+                UpdatedAt = now
+            }).Normalize();
+            await _relationshipStore.SaveAsync(edited, CancellationToken.None);
+            _state = await _relationshipStore.GetAsync(CancellationToken.None);
+            ApplyState(_state);
+            StatusText.Text = $"关系状态已保存 · {_state.UpdatedAt.ToLocalTime():HH:mm:ss}";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"保存失败：{ex.Message}";
+        }
+    }
+
+    private async void SearchMemory_Click(object sender, RoutedEventArgs e) => await RefreshMemoryAsync();
+
+    private async void MemoryFilterChanged(object sender, RoutedEventArgs e)
+    {
+        if (IsLoaded)
+            await RefreshMemoryAsync();
+    }
+
+    private async void ReorganizeMemory_Click(object sender, RoutedEventArgs e)
+    {
+        if (_memoryStore is null)
+            return;
+        try
+        {
+            SetBusy("正在无损整理记忆结构…");
+            MemoryReorganizeReport report = await _memoryStore.ReorganizeAsync(CancellationToken.None);
+            await RefreshMemoryAsync();
+            StatusText.Text = $"整理完成：规范化 {report.KeysNormalized} 条键，修复 {report.ActiveConflictsResolved} 个当前版本冲突。";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"整理失败：{ex.Message}";
+        }
+    }
+
+    private async void SaveMemory_Click(object sender, RoutedEventArgs e)
+    {
+        if (_memoryStore is null)
+        {
+            StatusText.Text = "请先连接数据库。";
+            return;
+        }
+        try
+        {
+            SetBusy("正在保存记忆…");
+            MemoryLabEdit edit = BuildMemoryEdit();
+            MemoryLabItem saved = await _memoryStore.SaveAsync(edit, _selectedMemory, CancellationToken.None);
+            await RefreshMemoryAsync(saved.Id);
+            StatusText.Text = saved.IsSemantic
+                ? "认识已保存为当前有效版本，并保留旧版本作为来源历史。"
+                : "长期事件已保存。";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"保存记忆失败：{ex.Message}";
+        }
+    }
+
+    private async void RestoreMemory_Click(object sender, RoutedEventArgs e)
+    {
+        if (_memoryStore is null || _selectedMemory is null || !_selectedMemory.IsSemantic || _selectedMemory.IsCurrent)
+            return;
+        try
+        {
+            SetBusy("正在恢复旧版本…");
+            MemoryLabItem restored = await _memoryStore.RestoreAsync(_selectedMemory, CancellationToken.None);
+            await RefreshMemoryAsync(restored.Id);
+            StatusText.Text = "已恢复为当前有效版本；原当前版本已保留为历史。";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"恢复失败：{ex.Message}";
+        }
+    }
+
+    private async void DeleteMemory_Click(object sender, RoutedEventArgs e)
+    {
+        if (_memoryStore is null || _selectedMemory is null)
+            return;
+        string prompt = _selectedMemory.IsCurrent && _selectedMemory.IsSemantic
+            ? "这会删除当前有效版本。它不会自动恢复旧版本，流萤将不再把这条认识用于对话。确定删除吗？"
+            : "确定删除选中的记忆版本吗？此操作无法自动撤销。";
+        if (MessageBox.Show(this, prompt, "删除记忆", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+            return;
+        try
+        {
+            SetBusy("正在删除记忆…");
+            await _memoryStore.DeleteAsync(_selectedMemory, CancellationToken.None);
+            await RefreshMemoryAsync();
+            NewMemoryEditor();
+            StatusText.Text = "记忆版本已删除。";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"删除失败：{ex.Message}";
+        }
+    }
+
+    private void NewMemory_Click(object sender, RoutedEventArgs e) => NewMemoryEditor();
+
+    private void MemoryGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (MemoryGrid.SelectedItem is MemoryLabItem item)
+            ApplyMemory(item);
+    }
+
+    private void MemoryKindBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updatingMemoryEditor || SemanticEditorPanel is null || EpisodicEditorPanel is null || ConfidenceSlider is null)
+            return;
+        SetMemoryKindVisibility(GetSelectedValue(MemoryKindBox) == "episodic");
+    }
+
+    private void MemoryMetric_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!IsInitialized)
+            return;
+        ConfidenceValueText.Text = ConfidenceSlider.Value.ToString("P0", CultureInfo.InvariantCulture);
+        ImportanceValueText.Text = ImportanceSlider.Value.ToString("P0", CultureInfo.InvariantCulture);
+    }
+
+    private void DeveloperModeChanged(object sender, RoutedEventArgs e)
+    {
+        DeveloperPanel.Visibility = DeveloperModeCheckBox.IsChecked == true
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        if (DeveloperModeCheckBox.IsChecked != true)
+            RecallDiagnosticsList.ItemsSource = Array.Empty<string>();
+    }
+
+    private async void ExplainRecall_Click(object sender, RoutedEventArgs e)
+    {
+        if (_memoryStore is null)
+            return;
+        try
+        {
+            SetBusy("正在读取 Firefly 的实际召回诊断…");
+            string root = LocateProjectRoot(DatabasePathBox.Text.Trim());
+            IReadOnlyList<MemoryRecallDiagnostic> diagnostics = await _memoryStore.GetRecallDiagnosticsAsync(
+                root,
+                _selectedMemory,
+                CancellationToken.None);
+            string filter = RecallQueryBox.Text.Trim();
+            if (!string.IsNullOrWhiteSpace(filter))
+                diagnostics = diagnostics.Where(item => item.Query.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToArray();
+            RecallDiagnosticsList.ItemsSource = diagnostics.Count == 0
+                ? ["没有匹配的真实召回日志。请先在 Firefly 中提出相关问题，再回到此处重新读取。"]
+                : diagnostics.Select(item => item.DisplayText).ToArray();
+            StatusText.Text = diagnostics.Count == 0
+                ? "未找到匹配的真实召回日志。"
+                : $"显示 {diagnostics.Count} 条真实召回诊断。";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"读取诊断失败：{ex.Message}";
+        }
+    }
+
+    private async Task RefreshMemoryAsync(string? selectId = null)
+    {
+        if (_memoryStore is null)
+            return;
+        MemoryLabSummary summary = await _memoryStore.GetSummaryAsync(CancellationToken.None);
+        IReadOnlyList<MemoryLabItem> memories = await _memoryStore.SearchAsync(
+            MemorySearchBox.Text,
+            ShowHistoryCheckBox.IsChecked == true,
+            CancellationToken.None);
+        CurrentUnderstandingList.ItemsSource = summary.CurrentUnderstanding.Count == 0
+            ? ["暂时还没有已确认的长期认识。"]
+            : summary.CurrentUnderstanding.Select(item => item.DisplayText).ToArray();
+        MemoryOverviewText.Text = $"当前有效认识：{summary.CurrentFacts} 条\n" +
+                                  $"已覆盖的历史版本：{summary.HistoricalFacts} 条\n" +
+                                  $"长期事件：{summary.EpisodicEvents} 条";
+        MemoryGrid.ItemsSource = memories;
+        MemoryLabItem? target = selectId is null
+            ? null
+            : memories.FirstOrDefault(item => item.Id == selectId);
+        MemoryGrid.SelectedItem = target;
+        if (target is null)
+            NewMemoryEditor();
+    }
+
+    private async void EvaluateEvents_Click(object sender, RoutedEventArgs e)
+    {
+        if (_relationshipStore is null || _memoryStore is null || _eventStore is null)
+        {
+            StatusText.Text = "请先连接数据库。";
+            return;
+        }
+        try
+        {
+            SetBusy("正在用主程序的真实规则评估候选…");
+            RelationshipState relationship = await _relationshipStore.GetAsync(CancellationToken.None);
+            IReadOnlyList<MemoryEventCandidate> memories = await _memoryStore.GetEventCandidatesAsync(CancellationToken.None);
+            EventPolicySettings settings = BuildEventLabSettings();
+            EventEvaluationContext context = new(
+                DateTimeOffset.UtcNow,
+                relationship,
+                memories,
+                PetVisibleCheckBox.IsChecked == true,
+                SessionBusyCheckBox.IsChecked == true);
+            EventEvaluator evaluator = new();
+            EventPolicy policy = new(_eventStore);
+            IReadOnlyList<EventCandidate> candidates = evaluator.Evaluate(context, settings);
+            List<string> diagnostics = [];
+            foreach (EventCandidate candidate in candidates)
+            {
+                EventPolicyDecision decision = await policy.EvaluateAsync(
+                    candidate,
+                    context,
+                    settings,
+                    BypassProbabilityCheckBox.IsChecked == true,
+                    CancellationToken.None);
+                diagnostics.Add(
+                    $"{(decision.Allowed ? "✅ 允许" : "⛔ 拒绝")} · {candidate.Type}\n" +
+                    $"{candidate.TriggerReason}\n策略：{decision.Reason}\n去重键：{candidate.DedupKey}");
+            }
+            EventCandidateDiagnosticsList.ItemsSource = diagnostics.Count == 0
+                ? ["当前没有基础候选。可在“关系状态”模拟离线天数，或在 Memory Lab 添加重要的当前项目/目标后再评估。"]
+                : diagnostics;
+            StatusText.Text = $"评估完成：{candidates.Count} 个候选。此操作没有调用 LLM，也没有写入事件。";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"事件评估失败：{ex.Message}";
+        }
+    }
+
+    private async void CreateTestEvent_Click(object sender, RoutedEventArgs e)
+    {
+        if (_eventStore is null)
+            return;
+        try
+        {
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            EventCandidate candidate = new(
+                CompanionEventTypes.MemoryCallback,
+                50,
+                "Relationship Lab 手动创建的测试事件。",
+                "{\"source\":\"relationship_lab\",\"note\":\"manual test event\"}",
+                $"lab-test:{Guid.CreateVersion7():N}",
+                now);
+            CompanionEventRecord? record = await _eventStore.TryCreateAsync(candidate, CancellationToken.None);
+            if (record is not null)
+                await _eventStore.MarkAsync(record.Id, CompanionEventStatuses.Generated, "Relationship Lab 测试事件", null, CancellationToken.None);
+            await RefreshEventHistoryAsync(record?.Id);
+            StatusText.Text = "已写入一个独立测试事件，不会占用真实候选的去重键。";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"写入测试事件失败：{ex.Message}";
+        }
+    }
+
+    private async Task RefreshEventHistoryAsync(string? selectId = null)
+    {
+        if (_eventStore is null)
+            return;
+        IReadOnlyList<CompanionEventRecord> records = await _eventStore.GetRecentAsync(200, CancellationToken.None);
+        EventHistoryGrid.ItemsSource = records;
+        CompanionEventRecord? selected = selectId is null ? null : records.FirstOrDefault(item => item.Id == selectId);
+        EventHistoryGrid.SelectedItem = selected;
+        if (selected is null)
+        {
+            _selectedEvent = null;
+            SelectedEventSummaryText.Text = records.Count == 0 ? "尚无事件记录。" : "选择左侧事件查看详情。";
+            SelectedEventPayloadBox.Text = string.Empty;
+        }
+    }
+
+    private void EventHistoryGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        _selectedEvent = EventHistoryGrid.SelectedItem as CompanionEventRecord;
+        if (_selectedEvent is null)
+            return;
+        SelectedEventSummaryText.Text =
+            $"{_selectedEvent.TypeLabel} · {_selectedEvent.StatusLabel}\n" +
+            $"创建：{_selectedEvent.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n" +
+            $"原因：{_selectedEvent.TriggerReason}\n" +
+            (string.IsNullOrWhiteSpace(_selectedEvent.RejectionReason)
+                ? string.Empty
+                : $"拒绝/忽略原因：{_selectedEvent.RejectionReason}");
+        SelectedEventPayloadBox.Text = _selectedEvent.PayloadJson;
+    }
+
+    private async void MarkEventSent_Click(object sender, RoutedEventArgs e) =>
+        await MarkSelectedEventAsync(CompanionEventStatuses.Sent, "Relationship Lab 手动标记为已发送");
+
+    private async void MarkEventIgnored_Click(object sender, RoutedEventArgs e) =>
+        await MarkSelectedEventAsync(CompanionEventStatuses.Ignored, "Relationship Lab 手动忽略");
+
+    private async void MarkEventExpired_Click(object sender, RoutedEventArgs e) =>
+        await MarkSelectedEventAsync(CompanionEventStatuses.Expired, "Relationship Lab 手动标记过期");
+
+    private async Task MarkSelectedEventAsync(string status, string reason)
+    {
+        if (_eventStore is null || _selectedEvent is null)
+            return;
+        await _eventStore.MarkAsync(
+            _selectedEvent.Id,
+            status,
+            status == CompanionEventStatuses.Sent ? _selectedEvent.DeliveredContent ?? "Relationship Lab 模拟发送" : null,
+            status == CompanionEventStatuses.Sent ? null : reason,
+            CancellationToken.None);
+        string id = _selectedEvent.Id;
+        await RefreshEventHistoryAsync(id);
+        StatusText.Text = $"事件状态已更新为 {status}。";
+    }
+
+    private EventPolicySettings BuildEventLabSettings()
+    {
+        int maxPerDay = ParseNonNegativeInt(EventMaxPerDayBox.Text, "每日事件上限");
+        double interval = ParseNonNegativeDouble(EventIntervalBox.Text, "最小间隔");
+        double memoryProbability = ParseNonNegativeDouble(MemoryProbabilityBox.Text, "记忆回顾概率");
+        double absenceProbability = ParseNonNegativeDouble(AbsenceProbabilityBox.Text, "离开问候概率");
+        if (!TimeOnly.TryParse(QuietStartBox.Text, out TimeOnly quietStart) ||
+            !TimeOnly.TryParse(QuietEndBox.Text, out TimeOnly quietEnd))
+            throw new InvalidOperationException("静默时间必须使用 HH:mm 格式。");
+        return new EventPolicySettings(
+            EventEnabledCheckBox.IsChecked == true,
+            maxPerDay,
+            interval,
+            quietStart,
+            quietEnd,
+            memoryProbability,
+            absenceProbability).Normalize();
+    }
+
+    private MemoryLabEdit BuildMemoryEdit()
+    {
+        string kind = GetSelectedValue(MemoryKindBox);
+        string predicate = GetSelectedValue(PredicateBox);
+        string emotion = GetSelectedValue(EmotionBox);
+        IReadOnlyList<string> tags = TagsBox.Text
+            .Split([',', '，', ';', '；'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToArray();
+        return new MemoryLabEdit(
+            kind,
+            SubjectBox.Text,
+            predicate,
+            ObjectBox.Text,
+            EventContentBox.Text,
+            ConfidenceSlider.Value,
+            ImportanceSlider.Value,
+            emotion,
+            tags);
+    }
+
+    private void NewMemoryEditor()
+    {
+        _selectedMemory = null;
+        _updatingMemoryEditor = true;
+        try
+        {
+            SelectComboByContent(MemoryKindBox, "semantic");
+            SelectComboByContent(PredicateBox, "preference");
+            SelectComboByContent(EmotionBox, "neutral");
+            SubjectBox.Text = "user";
+            ObjectBox.Text = string.Empty;
+            EventContentBox.Text = string.Empty;
+            TagsBox.Text = string.Empty;
+            ConfidenceSlider.Value = 0.85;
+            ImportanceSlider.Value = 0.65;
+            SourceBox.Text = "新建后会记录为“Memory Lab 手动确认”。";
+            MetadataText.Text = "未保存的新记忆。语义记忆将成为当前有效版本；若同一类别已有事实，旧版本会保留为已覆盖历史。";
+            MemoryDetailTitle.Text = "新建一条记忆";
+            MemoryDetailStatusText.Text = "可用于测试，也可作为人工修正工具。";
+            RestoreMemoryButton.IsEnabled = false;
+            DeleteMemoryButton.IsEnabled = false;
+            SetMemoryKindVisibility(false);
+            SyncMemoryMetricLabels();
+        }
+        finally
+        {
+            _updatingMemoryEditor = false;
+        }
+    }
+
+    private void ApplyMemory(MemoryLabItem item)
+    {
+        _selectedMemory = item;
+        _updatingMemoryEditor = true;
+        try
+        {
+            SelectComboByContent(MemoryKindBox, item.Kind);
+            SetMemoryKindVisibility(!item.IsSemantic);
+            if (item.IsSemantic)
+            {
+                SubjectBox.Text = item.Subject ?? "user";
+                SelectComboByContent(PredicateBox, item.Predicate ?? "preference");
+                ObjectBox.Text = item.Object ?? string.Empty;
+            }
+            else
+            {
+                EventContentBox.Text = item.Content;
+                SelectComboByContent(EmotionBox, item.Emotion ?? "neutral");
+                TagsBox.Text = string.Join(", ", item.Tags);
+            }
+            ConfidenceSlider.Value = item.IsSemantic ? item.Confidence : 0;
+            ImportanceSlider.Value = item.Importance;
+            SourceBox.Text = item.SourceDisplay;
+            MetadataText.Text = item.IsSemantic
+                ? $"{item.StatusLabel} · v{item.Version} · 置信度 {item.ConfidenceText} · 重要度 {item.ImportanceText}\n" +
+                  $"创建：{item.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm} · 更新：{item.UpdatedText}\n" +
+                  $"类别键：{item.NormalizedKey}\nEmbedding：{item.EmbeddingModel}"
+                : $"长期事件 · 重要度 {item.ImportanceText}\n" +
+                  $"创建：{item.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm} · 最近召回：{item.LastAccessedAt.ToLocalTime():yyyy-MM-dd HH:mm}\n" +
+                  $"情绪：{item.Emotion} · Embedding：{item.EmbeddingModel}";
+            MemoryDetailTitle.Text = item.IsSemantic ? "编辑认识版本" : "编辑长期事件";
+            MemoryDetailStatusText.Text = item.IsSemantic && !item.IsCurrent
+                ? "这是被覆盖的旧版本。可以恢复为当前版本，或以它为参考创建新的当前版本。"
+                : "保存认识时会保留旧版本，确保“现在知道什么”和“过去知道什么”可追溯。";
+            RestoreMemoryButton.IsEnabled = item.IsSemantic && !item.IsCurrent;
+            DeleteMemoryButton.IsEnabled = true;
+            SyncMemoryMetricLabels();
+        }
+        finally
+        {
+            _updatingMemoryEditor = false;
+        }
+    }
+
+    private void SetMemoryKindVisibility(bool episodic)
+    {
+        SemanticEditorPanel.Visibility = episodic ? Visibility.Collapsed : Visibility.Visible;
+        EpisodicEditorPanel.Visibility = episodic ? Visibility.Visible : Visibility.Collapsed;
+        ConfidenceSlider.IsEnabled = !episodic;
+        if (episodic)
+            ConfidenceValueText.Text = "—";
+    }
+
+    private void SyncMemoryMetricLabels()
+    {
+        ConfidenceValueText.Text = ConfidenceSlider.IsEnabled
+            ? ConfidenceSlider.Value.ToString("P0", CultureInfo.InvariantCulture)
+            : "—";
+        ImportanceValueText.Text = ImportanceSlider.Value.ToString("P0", CultureInfo.InvariantCulture);
+    }
+
+    private static string GetSelectedValue(ComboBox box) =>
+        (box.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? string.Empty;
+
+    private static void SelectComboByContent(ComboBox box, string content)
+    {
+        foreach (ComboBoxItem item in box.Items.OfType<ComboBoxItem>())
+        {
+            if (!string.Equals(item.Tag?.ToString(), content, StringComparison.Ordinal))
+                continue;
+            box.SelectedItem = item;
+            return;
+        }
+        if (box.Items.Count > 0)
+            box.SelectedIndex = 0;
+    }
+
+    private void MetricSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_updatingControls || !IsInitialized)
+            return;
+        SyncMetricBoxes();
+    }
+
+    private void MetricBox_LostFocus(object sender, RoutedEventArgs e)
+    {
+        if (sender is not TextBox box || box.Tag is not string metric)
+            return;
+        Slider slider = metric switch
+        {
+            "Familiarity" => FamiliaritySlider,
+            "Trust" => TrustSlider,
+            "Comfort" => ComfortSlider,
+            "Playfulness" => PlayfulnessSlider,
+            "Attachment" => AttachmentSlider,
+            _ => throw new InvalidOperationException("Unknown relationship metric.")
+        };
+        if (TryParseDouble(box.Text, out double value))
+            slider.Value = Math.Clamp(value, slider.Minimum, slider.Maximum);
+        SyncMetricBoxes();
+    }
+
+    private void NewUserPreset_Click(object sender, RoutedEventArgs e)
+    {
+        RelationshipState preset = RelationshipState.CreateNew(DateTimeOffset.UtcNow);
+        _state = (_state ?? preset) with
+        {
+            Familiarity = preset.Familiarity,
+            Trust = preset.Trust,
+            Comfort = preset.Comfort,
+            Playfulness = preset.Playfulness,
+            Attachment = preset.Attachment,
+            InteractionCount = 0,
+            ActiveDays = 0,
+            LastInteractionAt = null,
+            RecentEvents = []
+        };
+        ApplyState(_state);
+        StatusText.Text = "已载入新用户预设，点击保存关系状态后生效。";
+    }
+
+    private void EstablishedPreset_Click(object sender, RoutedEventArgs e)
+    {
+        ApplyPreset(0.62, 0.56, 0.64, 0.42, 0.38, 180, 28);
+        StatusText.Text = "已载入熟悉关系预设，点击保存关系状态后生效。";
+    }
+
+    private void MaximumPreset_Click(object sender, RoutedEventArgs e)
+    {
+        ApplyPreset(0.9, 0.9, 0.9, 0.9, 0.75, 1000, 180);
+        StatusText.Text = "已载入最大值预设，点击保存关系状态后生效。";
+    }
+
+    private void ClearEvents_Click(object sender, RoutedEventArgs e)
+    {
+        if (_state is null)
+            return;
+        _state = _state with { RecentEvents = [] };
+        EventsList.ItemsSource = Array.Empty<string>();
+        StatusText.Text = "近期事件将在保存关系状态时清空。";
+    }
+
+    private void ApplyPreset(
+        double familiarity,
+        double trust,
+        double comfort,
+        double playfulness,
+        double attachment,
+        int interactions,
+        int activeDays)
+    {
+        RelationshipState baseline = _state ?? RelationshipState.CreateNew(DateTimeOffset.UtcNow);
+        _state = baseline with
+        {
+            Familiarity = familiarity,
+            Trust = trust,
+            Comfort = comfort,
+            Playfulness = playfulness,
+            Attachment = attachment,
+            InteractionCount = interactions,
+            ActiveDays = activeDays,
+            LastInteractionAt = DateTimeOffset.UtcNow
+        };
+        ApplyState(_state);
+    }
+
+    private void ApplyState(RelationshipState state)
+    {
+        _updatingControls = true;
+        try
+        {
+            FamiliaritySlider.Value = state.Familiarity;
+            TrustSlider.Value = state.Trust;
+            ComfortSlider.Value = state.Comfort;
+            PlayfulnessSlider.Value = state.Playfulness;
+            AttachmentSlider.Value = state.Attachment;
+            InteractionCountBox.Text = state.InteractionCount.ToString(CultureInfo.InvariantCulture);
+            ActiveDaysBox.Text = state.ActiveDays.ToString(CultureInfo.InvariantCulture);
+            _preserveNoInteraction = state.LastInteractionAt is null;
+            DaysSinceInteractionBox.Text = state.LastInteractionAt is null
+                ? "0"
+                : Math.Max(0, (DateTimeOffset.UtcNow - state.LastInteractionAt.Value).TotalDays)
+                    .ToString("0.##", CultureInfo.InvariantCulture);
+            EventsList.ItemsSource = state.RecentEvents
+                .Select(item => $"{item.OccurredAt.ToLocalTime():MM-dd HH:mm}  {item.Label}  ({item.Kind})")
+                .ToArray();
+            SyncMetricBoxes();
+        }
+        finally
+        {
+            _updatingControls = false;
+        }
+    }
+
+    private void SyncMetricBoxes()
+    {
+        FamiliarityBox.Text = FamiliaritySlider.Value.ToString("0.000", CultureInfo.InvariantCulture);
+        TrustBox.Text = TrustSlider.Value.ToString("0.000", CultureInfo.InvariantCulture);
+        ComfortBox.Text = ComfortSlider.Value.ToString("0.000", CultureInfo.InvariantCulture);
+        PlayfulnessBox.Text = PlayfulnessSlider.Value.ToString("0.000", CultureInfo.InvariantCulture);
+        AttachmentBox.Text = AttachmentSlider.Value.ToString("0.000", CultureInfo.InvariantCulture);
+    }
+
+    private void SetBusy(string text) => StatusText.Text = text;
+
+    private static int ParseNonNegativeInt(string text, string name)
+    {
+        if (!int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value) || value < 0)
+            throw new InvalidOperationException($"{name} 必须是非负整数。" );
+        return value;
+    }
+
+    private static double ParseNonNegativeDouble(string text, string name)
+    {
+        if (!TryParseDouble(text, out double value) || value < 0)
+            throw new InvalidOperationException($"{name} 必须是非负数字。" );
+        return value;
+    }
+
+    private static bool TryParseDouble(string text, out double value) =>
+        double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) ||
+        double.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out value);
+
+    private static string LocateDefaultDatabase()
+    {
+        string? argument = Environment.GetCommandLineArgs().Skip(1).FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(argument))
+            return Path.GetFullPath(argument);
+
+        foreach (string start in new[] { Environment.CurrentDirectory, AppContext.BaseDirectory })
+        {
+            DirectoryInfo? directory = new(Path.GetFullPath(start));
+            while (directory is not null)
+            {
+                string envPath = Path.Combine(directory.FullName, ".env");
+                if (File.Exists(envPath))
+                {
+                    string? setting = File.ReadLines(envPath)
+                        .Select(line => line.Trim())
+                        .FirstOrDefault(line => line.StartsWith("LONG_TERM_MEMORY_DB=", StringComparison.Ordinal));
+                    string value = setting is null
+                        ? Path.Combine("data", "firefly-memory.sqlite3")
+                        : setting.Split('=', 2)[1].Trim().Trim('"', '\'');
+                    return Path.IsPathRooted(value)
+                        ? Path.GetFullPath(value)
+                        : Path.GetFullPath(Path.Combine(directory.FullName, value));
+                }
+                directory = directory.Parent;
+            }
+        }
+        return Path.GetFullPath(Path.Combine(Environment.CurrentDirectory, "data", "firefly-memory.sqlite3"));
+    }
+
+    private static string LocateProjectRoot(string databasePath)
+    {
+        DirectoryInfo? directory = new(Path.GetDirectoryName(Path.GetFullPath(databasePath))!);
+        while (directory is not null)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, ".env")))
+                return directory.FullName;
+            directory = directory.Parent;
+        }
+        return Path.GetDirectoryName(Path.GetFullPath(databasePath)) ?? Environment.CurrentDirectory;
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _relationshipStore?.Dispose();
+        _eventStore?.Dispose();
+        base.OnClosed(e);
+    }
+}
