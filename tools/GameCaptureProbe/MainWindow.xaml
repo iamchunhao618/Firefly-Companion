@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="Firefly.GameCaptureProbe.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Phase 11 Route A — Game Capture Probe">
+    <ScrollViewer>
+        <Grid Padding="24" RowSpacing="18">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <StackPanel Spacing="6">
+                <TextBlock FontSize="26" FontWeight="SemiBold" Text="Route A 捕获探针" />
+                <TextBlock MaxWidth="820" TextWrapping="Wrap"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           Text="只观察你主动选择的窗口。默认不调用视觉模型、不保存画面；本工具与流萤/三月七主程序完全隔离。" />
+            </StackPanel>
+
+            <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="10">
+                <Button x:Name="SelectButton" Click="SelectButton_Click" Content="选择游戏窗口并开始" />
+                <Button x:Name="PauseButton" Click="PauseButton_Click" Content="暂停观察" IsEnabled="False" />
+                <Button x:Name="StopButton" Click="StopButton_Click" Content="停止并释放" IsEnabled="False" />
+            </StackPanel>
+
+            <Border Grid.Row="2" Padding="18" CornerRadius="10"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                <Grid ColumnSpacing="20" RowSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="170" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Text="状态" FontWeight="SemiBold" />
+                    <TextBlock x:Name="StateText" Grid.Column="1" Text="尚未开始" />
+                    <TextBlock Grid.Row="1" Text="窗口" FontWeight="SemiBold" />
+                    <TextBlock x:Name="WindowText" Grid.Row="1" Grid.Column="1" Text="—" TextWrapping="Wrap" />
+                    <TextBlock Grid.Row="2" Text="捕获尺寸" FontWeight="SemiBold" />
+                    <TextBlock x:Name="SizeText" Grid.Row="2" Grid.Column="1" Text="—" />
+                    <TextBlock Grid.Row="3" Text="捕获 / 分析 FPS" FontWeight="SemiBold" />
+                    <TextBlock x:Name="FpsText" Grid.Row="3" Grid.Column="1" Text="—" />
+                    <TextBlock Grid.Row="4" Text="捕获 / 丢弃帧" FontWeight="SemiBold" />
+                    <TextBlock x:Name="FrameCountText" Grid.Row="4" Grid.Column="1" Text="—" />
+                    <TextBlock Grid.Row="5" Text="分析 / 关键帧" FontWeight="SemiBold" />
+                    <TextBlock x:Name="AnalysisCountText" Grid.Row="5" Grid.Column="1" Text="—" />
+                    <TextBlock Grid.Row="6" Text="场景变化分数" FontWeight="SemiBold" />
+                    <TextBlock x:Name="ScoreText" Grid.Row="6" Grid.Column="1" Text="—" />
+                    <TextBlock Grid.Row="7" Text="最近选帧原因" FontWeight="SemiBold" />
+                    <TextBlock x:Name="ReasonText" Grid.Row="7" Grid.Column="1" Text="—" />
+                </Grid>
+            </Border>
+
+            <Border Grid.Row="3" Padding="18" CornerRadius="10"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                <StackPanel Spacing="8">
+                    <TextBlock FontWeight="SemiBold" Text="当前实验范围" />
+                    <TextBlock TextWrapping="Wrap" Text="本地分析上限约 5 FPS；只保留最近 4 个 320×180 关键帧在内存中。FrameArrived 线程只交换最新帧，CPU 读回与分析在后台完成。窗口缩放时会重建 frame pool；停止后取消 worker、清空关键帧并释放 capture session。" />
+                    <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               Text="云端观察是可选的独立事实层；即使它失败，本地捕获也继续运行，并且绝不会直接生成角色台词。" />
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Row="4" Padding="18" CornerRadius="10"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                <StackPanel Spacing="10">
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <ToggleSwitch x:Name="ObserverToggle" Toggled="ObserverToggle_Toggled"
+                                      Header="云端 temporal 观察" IsEnabled="False" />
+                        <TextBlock x:Name="ObserverModelText" VerticalAlignment="Bottom"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="默认关闭" />
+                    </StackPanel>
+                    <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               Text="开启后，最近 2–4 个关键帧会在内存中拼为一张 1280×720 JPEG 并发送给当前 Vision endpoint。只返回结构化事实，不生成台词，不写 Memory/Relationship/Event DB。" />
+                    <Grid ColumnSpacing="18" RowSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="150" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Text="当前场景" FontWeight="SemiBold" />
+                        <TextBlock x:Name="SceneText" Grid.Column="1" Text="—" TextWrapping="Wrap" />
+                        <TextBlock Grid.Row="1" Text="最近变化" FontWeight="SemiBold" />
+                        <TextBlock x:Name="ObservationText" Grid.Row="1" Grid.Column="1" Text="—" TextWrapping="Wrap" />
+                        <TextBlock Grid.Row="2" Text="显著度 / 置信度" FontWeight="SemiBold" />
+                        <TextBlock x:Name="SalienceText" Grid.Row="2" Grid.Column="1" Text="—" />
+                        <TextBlock Grid.Row="3" Text="死亡计数 / 剧情抑制" FontWeight="SemiBold" />
+                        <TextBlock x:Name="TemporalStateText" Grid.Row="3" Grid.Column="1" Text="—" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <TextBlock x:Name="MessageText" Grid.Row="5" TextWrapping="Wrap"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                       Text="请选择一个普通窗口或无边框游戏窗口开始。" />
+        </Grid>
+    </ScrollViewer>
+</Window>

@@ -38,7 +38,7 @@ internal sealed class EventStore : IDisposable
                 (id, type, priority, status, created_at, updated_at, scheduled_for,
                  trigger_reason, payload_json, dedup_key, delivered_content, handled_at, rejection_reason)
             VALUES
-                ($id, $type, $priority, 'pending', $createdAt, $updatedAt, NULL,
+                ($id, $type, $priority, 'pending', $createdAt, $updatedAt, $scheduledFor,
                  $reason, $payload, $dedupKey, NULL, NULL, NULL);
             """;
         command.Parameters.AddWithValue("$id", id);
@@ -46,6 +46,11 @@ internal sealed class EventStore : IDisposable
         command.Parameters.AddWithValue("$priority", candidate.Priority);
         command.Parameters.AddWithValue("$createdAt", timestamp);
         command.Parameters.AddWithValue("$updatedAt", timestamp);
+        command.Parameters.AddWithValue(
+            "$scheduledFor",
+            candidate.ScheduledFor is DateTimeOffset scheduledFor
+                ? FormatDate(scheduledFor)
+                : DBNull.Value);
         command.Parameters.AddWithValue("$reason", candidate.TriggerReason);
         command.Parameters.AddWithValue("$payload", candidate.PayloadJson);
         command.Parameters.AddWithValue("$dedupKey", candidate.DedupKey);
@@ -111,6 +116,31 @@ internal sealed class EventStore : IDisposable
         await using SqliteCommand command = connection.CreateCommand();
         command.CommandText = "SELECT * FROM events ORDER BY created_at DESC LIMIT $limit;";
         command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 500));
+        await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+        List<CompanionEventRecord> result = [];
+        while (await reader.ReadAsync(cancellationToken))
+            result.Add(Read(reader));
+        return result;
+    }
+
+    public async Task<IReadOnlyList<CompanionEventRecord>> GetDuePendingAsync(
+        DateTimeOffset now,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        await EnsureInitializedAsync(cancellationToken);
+        await using SqliteConnection connection = await OpenConnectionAsync(cancellationToken);
+        await using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT * FROM events
+            WHERE status = 'pending'
+              AND scheduled_for IS NOT NULL
+              AND scheduled_for <= $now
+            ORDER BY priority DESC, scheduled_for ASC, created_at ASC
+            LIMIT $limit;
+            """;
+        command.Parameters.AddWithValue("$now", FormatDate(now));
+        command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 100));
         await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
         List<CompanionEventRecord> result = [];
         while (await reader.ReadAsync(cancellationToken))

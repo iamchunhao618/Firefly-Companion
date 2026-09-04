@@ -1,0 +1,16 @@
+# Character-profile paths are relative to the project root. Existing .env values
+# remain higher-priority overrides for backward compatibility.
+id: firefly
+display_name: 流萤
+character_config: config/character.yaml
+avatar_directory: model
+avatar_model_name: FileReferences_Moc_0
+emotion_map: config/emotion_map.yaml
+memory_database: data/firefly-memory.sqlite3
+gpt_sovits_config: config/gpt_sovits_v2proplus.yaml
+gpt_sovits_url: http://127.0.0.1:9880
+gpt_sovits_ref_audio: .runtime/GPT-SoVITS/samples/sample_1.wav
+gpt_sovits_prompt_text: 谢谢你，我们快去体验一下附近的游乐设施吧，目标就暂定为——用光所有代币！
+gpt_sovits_prompt_lang: zh
+gpt_sovits_ref_free: false
+gpt_sovits_seed: 12345

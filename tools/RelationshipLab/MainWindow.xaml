@@ -1,7 +1,7 @@
 <Window x:Class="Firefly.RelationshipLab.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Firefly Companion · Relationship, Memory &amp; Event Lab"
+        Title="Relationship, Memory &amp; Event Lab"
         Width="1180"
         Height="850"
         MinWidth="880"
@@ -59,24 +59,32 @@
         </Grid.RowDefinitions>
 
         <StackPanel>
-            <TextBlock FontSize="26" FontWeight="SemiBold" Text="Relationship, Memory &amp; Event Lab" />
-            <TextBlock Margin="0,4,0,16"
+            <TextBlock x:Name="LabTitleText" FontSize="26" FontWeight="SemiBold" Text="Relationship, Memory &amp; Event Lab" />
+            <TextBlock x:Name="LabDescriptionText" Margin="0,4,0,16"
                        Foreground="{StaticResource SoftText}"
-                       Text="独立测试与管理工具 · Relationship、Memory 与 Event 共用 Firefly 的 SQLite 数据库" />
+                       Text="独立测试与管理工具" />
         </StackPanel>
 
         <Border Grid.Row="1" Style="{StaticResource Card}">
             <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="10" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBlock Margin="0,0,12,0" VerticalAlignment="Center" FontWeight="SemiBold" Text="SQLite 数据库" />
-                <TextBox x:Name="DatabasePathBox" Grid.Column="1" VerticalContentAlignment="Center" />
-                <Button Grid.Column="2" Margin="8,0,0,0" Click="Browse_Click" Content="浏览" />
-                <Button Grid.Column="3" Margin="8,0,0,0" Click="Reload_Click" Content="重新读取" />
+                <TextBlock Margin="0,0,12,0" VerticalAlignment="Center" FontWeight="SemiBold" Text="管理角色" />
+                <ComboBox x:Name="CharacterBox" Grid.Column="1" VerticalContentAlignment="Center" SelectionChanged="Character_SelectionChanged" />
+                <TextBlock x:Name="CharacterDataNotice" Grid.Column="2" Grid.ColumnSpan="2" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource SoftText}" TextWrapping="Wrap" />
+                <TextBlock Grid.Row="2" Margin="0,0,12,0" VerticalAlignment="Center" FontWeight="SemiBold" Text="SQLite 数据库" />
+                <TextBox x:Name="DatabasePathBox" Grid.Row="2" Grid.Column="1" VerticalContentAlignment="Center" />
+                <Button Grid.Row="2" Grid.Column="2" Margin="8,0,0,0" Click="Browse_Click" Content="浏览" />
+                <Button Grid.Row="2" Grid.Column="3" Margin="8,0,0,0" Click="Reload_Click" Content="重新读取" />
             </Grid>
         </Border>
 
@@ -96,31 +104,31 @@
 
                                 <Grid Margin="0,5">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="110" /><ColumnDefinition /><ColumnDefinition Width="72" /></Grid.ColumnDefinitions>
-                                    <TextBlock Style="{StaticResource MetricLabel}" Text="Familiarity" />
+                                    <TextBlock Style="{StaticResource MetricLabel}" ToolTip="熟悉程度：自然聊天与共同经历会逐步提高。上限 0.9。" Text="熟悉度" />
                                     <Slider x:Name="FamiliaritySlider" Grid.Column="1" Minimum="0" Maximum="0.9" TickFrequency="0.01" ValueChanged="MetricSlider_ValueChanged" />
                                     <TextBox x:Name="FamiliarityBox" Grid.Column="2" Tag="Familiarity" LostFocus="MetricBox_LostFocus" />
                                 </Grid>
                                 <Grid Margin="0,5">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="110" /><ColumnDefinition /><ColumnDefinition Width="72" /></Grid.ColumnDefinitions>
-                                    <TextBlock Style="{StaticResource MetricLabel}" Text="Trust" />
+                                    <TextBlock Style="{StaticResource MetricLabel}" ToolTip="信任程度：分享想法与可靠回应会逐步提高。上限 0.9。" Text="信任度" />
                                     <Slider x:Name="TrustSlider" Grid.Column="1" Minimum="0" Maximum="0.9" TickFrequency="0.01" ValueChanged="MetricSlider_ValueChanged" />
                                     <TextBox x:Name="TrustBox" Grid.Column="2" Tag="Trust" LostFocus="MetricBox_LostFocus" />
                                 </Grid>
                                 <Grid Margin="0,5">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="110" /><ColumnDefinition /><ColumnDefinition Width="72" /></Grid.ColumnDefinitions>
-                                    <TextBlock Style="{StaticResource MetricLabel}" Text="Comfort" />
+                                    <TextBlock Style="{StaticResource MetricLabel}" ToolTip="舒适程度：对话自然、边界合适时会提高。上限 0.9。" Text="舒适度" />
                                     <Slider x:Name="ComfortSlider" Grid.Column="1" Minimum="0" Maximum="0.9" TickFrequency="0.01" ValueChanged="MetricSlider_ValueChanged" />
                                     <TextBox x:Name="ComfortBox" Grid.Column="2" Tag="Comfort" LostFocus="MetricBox_LostFocus" />
                                 </Grid>
                                 <Grid Margin="0,5">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="110" /><ColumnDefinition /><ColumnDefinition Width="72" /></Grid.ColumnDefinitions>
-                                    <TextBlock Style="{StaticResource MetricLabel}" Text="Playfulness" />
+                                    <TextBlock Style="{StaticResource MetricLabel}" ToolTip="轻松互动程度：玩笑、共同玩梗等会提高。上限 0.9。" Text="轻松感" />
                                     <Slider x:Name="PlayfulnessSlider" Grid.Column="1" Minimum="0" Maximum="0.9" TickFrequency="0.01" ValueChanged="MetricSlider_ValueChanged" />
                                     <TextBox x:Name="PlayfulnessBox" Grid.Column="2" Tag="Playfulness" LostFocus="MetricBox_LostFocus" />
                                 </Grid>
                                 <Grid Margin="0,5">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="110" /><ColumnDefinition /><ColumnDefinition Width="72" /></Grid.ColumnDefinitions>
-                                    <TextBlock Style="{StaticResource MetricLabel}" Text="Attachment" />
+                                    <TextBlock Style="{StaticResource MetricLabel}" ToolTip="依恋倾向：有 14 天缓冲期，之后会随长期未互动缓慢下降。上限 0.75。" Text="依恋度" />
                                     <Slider x:Name="AttachmentSlider" Grid.Column="1" Minimum="0" Maximum="0.75" TickFrequency="0.01" ValueChanged="MetricSlider_ValueChanged" />
                                     <TextBox x:Name="AttachmentBox" Grid.Column="2" Tag="Attachment" LostFocus="MetricBox_LostFocus" />
                                 </Grid>
@@ -142,16 +150,16 @@
                                         <ColumnDefinition Width="140" /><ColumnDefinition Width="100" />
                                         <ColumnDefinition />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock VerticalAlignment="Center" Text="Interaction count" />
+                                    <TextBlock VerticalAlignment="Center" Text="累计互动次数" />
                                     <TextBox x:Name="InteractionCountBox" Grid.Column="1" />
-                                    <TextBlock Grid.Column="2" Margin="18,0,0,0" VerticalAlignment="Center" Text="Active days" />
+                                    <TextBlock Grid.Column="2" Margin="18,0,0,0" VerticalAlignment="Center" Text="活跃天数" />
                                     <TextBox x:Name="ActiveDaysBox" Grid.Column="3" />
                                 </Grid>
                                 <Grid Margin="0,10,0,0">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="220" /><ColumnDefinition Width="100" /><ColumnDefinition /></Grid.ColumnDefinitions>
                                     <TextBlock VerticalAlignment="Center" Text="模拟距离上次互动的天数" />
                                     <TextBox x:Name="DaysSinceInteractionBox" Grid.Column="1" Text="0" />
-                                    <TextBlock Grid.Column="2" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource SoftText}" Text="用于测试离线衰减" />
+                                    <CheckBox x:Name="NeverInteractedCheckBox" Grid.Column="2" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource SoftText}" Checked="NeverInteractedChanged" Unchecked="NeverInteractedChanged" Content="从未互动（不记录上次互动时间）" />
                                 </Grid>
                             </StackPanel>
                         </Border>
@@ -191,8 +199,8 @@
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <StackPanel>
-                                <TextBlock FontSize="16" FontWeight="SemiBold" Text="流萤当前对你的认识" />
-                                <TextBlock Margin="0,4,0,8" Foreground="{StaticResource SoftText}"
+                                <TextBlock x:Name="CurrentUnderstandingTitle" FontSize="16" FontWeight="SemiBold" Text="当前角色对你的认识" />
+                                <TextBlock x:Name="CurrentUnderstandingDescription" Margin="0,4,0,8" Foreground="{StaticResource SoftText}"
                                            Text="这些是当前有效、可能进入下一轮对话上下文的长期认识。" />
                                 <ListBox x:Name="CurrentUnderstandingList" Height="112" Background="#181B22" BorderBrush="#465064" />
                             </StackPanel>
@@ -222,7 +230,7 @@
                                   SelectionChanged="MemoryGrid_SelectionChanged"
                                   AlternationCount="2">
                             <DataGrid.Columns>
-                                <DataGridTextColumn Header="流萤的认识 / 事件" Binding="{Binding DisplayText}" Width="*" />
+                                <DataGridTextColumn Header="认识 / 长期事件" Binding="{Binding DisplayText}" Width="*" />
                                 <DataGridTextColumn Header="类型" Binding="{Binding KindLabel}" Width="68" />
                                 <DataGridTextColumn Header="状态" Binding="{Binding StatusLabel}" Width="88" />
                                 <DataGridTextColumn Header="置信度" Binding="{Binding ConfidenceText}" Width="68" />
@@ -354,13 +362,43 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
                     <Border Style="{StaticResource Card}">
+                        <Grid>
+                            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="260" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="150" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.ColumnSpan="6" Margin="0,0,0,10">
+                                <TextBlock FontSize="16" FontWeight="SemiBold" Text="预设事件库" />
+                                <TextBlock Margin="0,4,0,0" Foreground="{StaticResource SoftText}" Text="Event 是角色在未来合适时机主动发起的一次小互动，不会伪造你的消息，也不会直接修改关系或长期记忆。选择预设后，主程序仍会检查静默时间、每日上限和忙碌状态，再让当前角色临场组织台词。" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <TextBlock Grid.Row="1" VerticalAlignment="Center" Text="互动意图" />
+                            <ComboBox x:Name="EventPresetBox" Grid.Row="1" Grid.Column="1" Margin="10,0,14,0" SelectionChanged="EventPreset_SelectionChanged" />
+                            <TextBlock Grid.Row="1" Grid.Column="2" VerticalAlignment="Center" Text="发送时间" />
+                            <ComboBox x:Name="EventPresetTimingBox" Grid.Row="1" Grid.Column="3" Margin="10,0,14,0" />
+                            <TextBlock x:Name="EventPresetDescriptionText" Grid.Row="1" Grid.Column="4" Margin="0,0,14,0" VerticalAlignment="Center" Foreground="{StaticResource SoftText}" TextWrapping="Wrap" />
+                            <Button Grid.Row="1" Grid.Column="5" Margin="0" Padding="14,6" Click="QueuePresetEvent_Click" Content="加入待发送队列" />
+                        </Grid>
+                    </Border>
+
+                    <Border Grid.Row="1" Style="{StaticResource Card}">
                         <StackPanel>
                             <TextBlock FontSize="16" FontWeight="SemiBold" Text="主动事件策略模拟" />
                             <TextBlock Margin="0,4,0,10" Foreground="{StaticResource SoftText}" Text="读取当前 Relationship 与 Memory，显示候选以及每条规则允许或拒绝的真实原因。模拟不会调用 LLM。" TextWrapping="Wrap" />
+                            <TextBlock x:Name="EventPolicyHintText" Margin="0,0,0,8" FontSize="12" Foreground="{StaticResource SoftText}" TextWrapping="Wrap" />
+                            <WrapPanel Margin="0,0,0,4">
+                                <Button Click="ReloadEventPolicy_Click" Content="读取主程序设置" />
+                                <Button Click="SaveEventPolicy_Click" Content="保存为主程序设置" />
+                            </WrapPanel>
                             <WrapPanel>
                                 <CheckBox x:Name="EventEnabledCheckBox" Margin="0,6,18,6" IsChecked="True" Foreground="White" Content="启用主动事件" />
                                 <CheckBox x:Name="PetVisibleCheckBox" Margin="0,6,18,6" IsChecked="True" Foreground="White" Content="桌宠可见" />
@@ -398,14 +436,14 @@
                         </StackPanel>
                     </Border>
 
-                    <Border Grid.Row="1" Style="{StaticResource Card}">
+                    <Border Grid.Row="2" Style="{StaticResource Card}">
                         <StackPanel>
                             <TextBlock FontSize="15" FontWeight="SemiBold" Text="候选与策略结果" />
                             <ListBox x:Name="EventCandidateDiagnosticsList" Height="120" Margin="0,8,0,0" Padding="6" Background="#181B22" BorderBrush="#465064" Foreground="White" />
                         </StackPanel>
                     </Border>
 
-                    <Grid Grid.Row="2">
+                    <Grid Grid.Row="3">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="1.25*" /><ColumnDefinition Width="14" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                         <DataGrid x:Name="EventHistoryGrid" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" SelectionChanged="EventHistoryGrid_SelectionChanged" AlternationCount="2">
                             <DataGrid.Columns>
@@ -425,11 +463,227 @@
                                     <Button Click="MarkEventIgnored_Click" Content="标记已忽略" />
                                     <Button Margin="0" Click="MarkEventExpired_Click" Content="标记已过期" />
                                 </WrapPanel>
-                                <TextBlock Margin="0,10,0,0" FontSize="12" Foreground="{StaticResource SoftText}" Text="这些操作直接修改同一 SQLite，仅用于测试。写入测试事件会使用唯一 key，不会挡住主程序的真实候选。" TextWrapping="Wrap" />
+                                <TextBlock Margin="0,10,0,0" FontSize="12" Foreground="{StaticResource SoftText}" Text="预设事件保持“待发送”，到达计划时间后由主程序处理；下面的状态按钮只用于调试。写入测试事件会使用独立 key，不会挡住真实候选。" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
                     </Grid>
                 </Grid>
+            </TabItem>
+
+            <TabItem Header="游戏陪玩频率">
+                <ScrollViewer Margin="12" VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock FontSize="18" FontWeight="SemiBold" Text="主动评论频率" />
+                                <TextBlock Margin="0,6,0,12"
+                                           Foreground="{StaticResource SoftText}"
+                                           TextWrapping="Wrap"
+                                           Text="这里控制游戏陪伴模式多久尝试自然说一句话。目标间隔不是强制定时器：剧情对白、加载画面、识别不确定、你正在说话或角色正在播放语音时，仍会继续保持安静。" />
+                                <CheckBox x:Name="GameCustomFrequencyCheckBox"
+                                          Margin="0,4,0,10"
+                                          Foreground="White"
+                                          Checked="GameFrequencyControlChanged"
+                                          Unchecked="GameFrequencyControlChanged"
+                                          Content="启用自定义陪玩频率（覆盖安静 / 正常 / 话多的频率规则）" />
+                                <WrapPanel>
+                                    <Button Click="GameFrequencyThirtySeconds_Click" Content="约每 30 秒（推荐）" />
+                                    <Button Click="GameFrequencyBalanced_Click" Content="约每 60 秒" />
+                                    <Button Click="GameFrequencyRelaxed_Click" Content="约每 2 分钟" />
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock FontSize="16" FontWeight="SemiBold" Text="具体条件" />
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="180" />
+                                        <ColumnDefinition Width="90" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock VerticalAlignment="Center" Text="希望多久说一次（秒）" />
+                                    <TextBox x:Name="GameTargetIntervalBox" Grid.Column="1" Text="30" TextChanged="GameFrequencyControlChanged" />
+                                    <TextBlock Grid.Column="2" Margin="14,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource SoftText}" Text="到达这个时间后，会降低重复场景惩罚并允许一句自然陪伴反应。范围 10–600 秒。" TextWrapping="Wrap" />
+                                </Grid>
+                                <Grid Margin="0,10,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="180" />
+                                        <ColumnDefinition Width="90" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock VerticalAlignment="Center" Text="绝对最短间隔（秒）" />
+                                    <TextBox x:Name="GameMinimumIntervalBox" Grid.Column="1" Text="20" TextChanged="GameFrequencyControlChanged" />
+                                    <TextBlock Grid.Column="2" Margin="14,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource SoftText}" Text="普通评论绝不会比这个更密；Boss 出现等重大事件仍可突破。范围 5 秒到目标间隔。" TextWrapping="Wrap" />
+                                </Grid>
+                                <Grid Margin="0,10,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="180" />
+                                        <ColumnDefinition Width="90" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock VerticalAlignment="Center" Text="10 分钟最多评论" />
+                                    <TextBox x:Name="GameMaximumCommentsBox" Grid.Column="1" Text="20" TextChanged="GameFrequencyControlChanged" />
+                                    <TextBlock Grid.Column="2" Margin="14,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource SoftText}" Text="30 秒一次理论上需要 20 条。范围 1–60；重要性极高的事件仍可越过上限。" TextWrapping="Wrap" />
+                                </Grid>
+                                <Grid Margin="0,10,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="180" />
+                                        <ColumnDefinition Width="90" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock VerticalAlignment="Center" Text="最低值得说话分数" />
+                                    <TextBox x:Name="GameMinimumScoreBox" Grid.Column="1" Text="0.42" TextChanged="GameFrequencyControlChanged" />
+                                    <TextBlock Grid.Column="2" Margin="14,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource SoftText}" Text="越低越容易开口。0.35 很敏感，0.42 适合高频陪玩，0.60 较克制；范围 0.20–0.90。" TextWrapping="Wrap" />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock FontSize="16" FontWeight="SemiBold" Foreground="#FFCB6B" Text="实验性行为" />
+                                <TextBlock Margin="0,5,0,10" Foreground="{StaticResource SoftText}" Text="用于排查沉默或 stale 饥饿。它们会明显改变 Phase 11 的默认安全策略，建议一次只测试一个。" TextWrapping="Wrap" />
+                                <CheckBox x:Name="GameExperimentalAlwaysRespondCheckBox"
+                                          Margin="0,5"
+                                          Foreground="White"
+                                          Checked="GameFrequencyControlChanged"
+                                          Unchecked="GameFrequencyControlChanged"
+                                          Content="每次有效观察都必须尝试回复" />
+                                <TextBlock Margin="24,0,0,8" Foreground="{StaticResource SoftText}" Text="跳过显著度、重复、cooldown 与十分钟上限；仍会在低置信度、剧情对白、你正在说话或角色忙碌时保持安静。实际频率仍受 Vision 响应速度限制。" TextWrapping="Wrap" />
+                                <CheckBox x:Name="GameExperimentalDisableStaleRejectionCheckBox"
+                                          Margin="0,5"
+                                          Foreground="White"
+                                          Checked="GameFrequencyControlChanged"
+                                          Unchecked="GameFrequencyControlChanged"
+                                          Content="完全关闭 stale 观察丢弃" />
+                                <TextBlock Margin="24,0,0,0" Foreground="{StaticResource SoftText}" Text="所有已经返回的 Vision 观察都会继续处理，即使期间画面已经变化。可避免慢模型饥饿，但可能针对几十秒前的画面说话。" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock FontSize="16" FontWeight="SemiBold" Text="预期效果" />
+                                <TextBlock x:Name="GameFrequencySummaryText" Margin="0,8,0,0" Foreground="{StaticResource SoftText}" TextWrapping="Wrap" />
+                                <WrapPanel Margin="0,14,0,0">
+                                    <Button Click="ReloadGameFrequency_Click" Content="重新读取主程序设置" />
+                                    <Button Margin="0" Background="{StaticResource Accent}" Foreground="#10201D" Click="SaveGameFrequency_Click" Content="保存陪玩频率" />
+                                </WrapPanel>
+                                <TextBlock Margin="0,10,0,0" FontSize="12" Foreground="{StaticResource SoftText}" Text="保存后请停止当前陪玩并重启桌宠；已经运行中的陪玩 session 不会中途更换规则。提高频率会同时增加视觉 API 调用次数。" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <TabItem Header="YouTube 陪看频率">
+                <ScrollViewer Margin="12" VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock FontSize="18" FontWeight="SemiBold" Text="YouTube 主动评论频率" />
+                                <TextBlock Margin="0,6,0,12"
+                                           Foreground="{StaticResource SoftText}"
+                                           TextWrapping="Wrap"
+                                           Text="这里单独控制刷 YouTube 时的评论节奏。默认继续沿用游戏陪玩设置；取消下面的勾选后，YouTube 会使用本页规则。" />
+                                <CheckBox x:Name="YouTubeUseGameSettingsCheckBox"
+                                          Margin="0,4,0,8"
+                                          Foreground="White"
+                                          Checked="YouTubeFrequencyControlChanged"
+                                          Unchecked="YouTubeFrequencyControlChanged"
+                                          Content="跟随“游戏陪玩频率”设置" />
+                            </StackPanel>
+                        </Border>
+
+                        <StackPanel x:Name="YouTubeIndependentSettingsPanel">
+                            <Border Style="{StaticResource Card}">
+                                <StackPanel>
+                                    <TextBlock FontSize="16" FontWeight="SemiBold" Text="预设与自定义频率" />
+                                    <Grid Margin="0,12,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="180" />
+                                            <ColumnDefinition Width="150" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock VerticalAlignment="Center" Text="基础预设" />
+                                        <ComboBox x:Name="YouTubeCommentaryModeBox" Grid.Column="1" SelectionChanged="YouTubeFrequencyControlChanged">
+                                            <ComboBoxItem Tag="Quiet" Content="安静" />
+                                            <ComboBoxItem Tag="Normal" Content="正常" IsSelected="True" />
+                                            <ComboBoxItem Tag="Chatty" Content="话多" />
+                                        </ComboBox>
+                                        <TextBlock Grid.Column="2" Margin="14,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource SoftText}" Text="未启用自定义频率时使用；话多约为最短 15 秒、10 分钟最多 10 条。" TextWrapping="Wrap" />
+                                    </Grid>
+                                    <CheckBox x:Name="YouTubeCustomFrequencyCheckBox"
+                                              Margin="0,14,0,6"
+                                              Foreground="White"
+                                              Checked="YouTubeFrequencyControlChanged"
+                                              Unchecked="YouTubeFrequencyControlChanged"
+                                              Content="启用 YouTube 自定义评论频率（覆盖上面的预设）" />
+                                    <WrapPanel Margin="0,6,0,0">
+                                        <Button Click="YouTubeFrequencyThirtySeconds_Click" Content="约每 30 秒（高频）" />
+                                        <Button Click="YouTubeFrequencyBalanced_Click" Content="约每 60 秒" />
+                                        <Button Click="YouTubeFrequencyRelaxed_Click" Content="约每 2 分钟" />
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}">
+                                <StackPanel>
+                                    <TextBlock FontSize="16" FontWeight="SemiBold" Text="具体条件" />
+                                    <Grid Margin="0,12,0,0">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="180" /><ColumnDefinition Width="90" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                        <TextBlock VerticalAlignment="Center" Text="希望多久说一次（秒）" />
+                                        <TextBox x:Name="YouTubeTargetIntervalBox" Grid.Column="1" Text="30" TextChanged="YouTubeFrequencyControlChanged" />
+                                        <TextBlock Grid.Column="2" Margin="14,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource SoftText}" Text="用于放宽重复与冷却策略；范围 10–600 秒。它不会在时间轴没有内容时凭空生成评论。" TextWrapping="Wrap" />
+                                    </Grid>
+                                    <Grid Margin="0,10,0,0">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="180" /><ColumnDefinition Width="90" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                        <TextBlock VerticalAlignment="Center" Text="绝对最短间隔（秒）" />
+                                        <TextBox x:Name="YouTubeMinimumIntervalBox" Grid.Column="1" Text="20" TextChanged="YouTubeFrequencyControlChanged" />
+                                        <TextBlock Grid.Column="2" Margin="14,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource SoftText}" Text="普通评论不能更密；范围 5 秒到目标间隔。" TextWrapping="Wrap" />
+                                    </Grid>
+                                    <Grid Margin="0,10,0,0">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="180" /><ColumnDefinition Width="90" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                        <TextBlock VerticalAlignment="Center" Text="10 分钟最多评论" />
+                                        <TextBox x:Name="YouTubeMaximumCommentsBox" Grid.Column="1" Text="20" TextChanged="YouTubeFrequencyControlChanged" />
+                                        <TextBlock Grid.Column="2" Margin="14,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource SoftText}" Text="正常策略的安全上限，范围 1–60。" TextWrapping="Wrap" />
+                                    </Grid>
+                                    <Grid Margin="0,10,0,0">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="180" /><ColumnDefinition Width="90" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                        <TextBlock VerticalAlignment="Center" Text="最低值得说话分数" />
+                                        <TextBox x:Name="YouTubeMinimumScoreBox" Grid.Column="1" Text="0.42" TextChanged="YouTubeFrequencyControlChanged" />
+                                        <TextBlock Grid.Column="2" Margin="14,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource SoftText}" Text="越低越容易采用时间轴候选；范围 0.20–0.90。" TextWrapping="Wrap" />
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}">
+                                <StackPanel>
+                                    <TextBlock FontSize="16" FontWeight="SemiBold" Foreground="#FFCB6B" Text="Experimental" />
+                                    <CheckBox x:Name="YouTubeExperimentalAlwaysRespondCheckBox"
+                                              Margin="0,10,0,5"
+                                              Foreground="White"
+                                              Checked="YouTubeFrequencyControlChanged"
+                                              Unchecked="YouTubeFrequencyControlChanged"
+                                              Content="每个有效的 YouTube 时间轴事件都尝试回复" />
+                                    <TextBlock Margin="24,0,0,0" Foreground="{StaticResource SoftText}" Text="跳过主题重复、显著度、cooldown、分数和十分钟上限；仍会拒绝置信度过低的事件，并在你正在说话或角色忙碌时保持安静。它不会新增视频分析模型没有识别到的事件。" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock FontSize="16" FontWeight="SemiBold" Text="当前效果" />
+                                <TextBlock x:Name="YouTubeFrequencySummaryText" Margin="0,8,0,0" Foreground="{StaticResource SoftText}" TextWrapping="Wrap" />
+                                <WrapPanel Margin="0,14,0,0">
+                                    <Button Click="ReloadYouTubeFrequency_Click" Content="重新读取主程序设置" />
+                                    <Button Margin="0" Background="{StaticResource Accent}" Foreground="#10201D" Click="SaveYouTubeFrequency_Click" Content="保存 YouTube 陪看频率" />
+                                </WrapPanel>
+                                <TextBlock Margin="0,10,0,0" FontSize="12" Foreground="{StaticResource SoftText}" Text="保存后请停止当前 YouTube 陪看并重启桌宠，再开始新的陪看 session；正在运行的 session 不会中途切换规则。" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
             </TabItem>
         </TabControl>
 

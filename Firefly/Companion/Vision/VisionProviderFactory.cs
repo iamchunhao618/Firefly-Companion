@@ -5,7 +5,7 @@ internal static class VisionProviderFactory
     public static IVisionProvider Create(CompanionSettings settings) =>
         settings.VisionProvider.Trim().ToLowerInvariant() switch
         {
-            "deepseek" or "openai" or "openai-compatible" =>
+            "deepseek" or "glm" or "zhipu" or "bigmodel" or "openai" or "openai-compatible" =>
                 new OpenAICompatibleVisionProvider(
                     settings.VisionBaseUrl,
                     settings.VisionApiKey,

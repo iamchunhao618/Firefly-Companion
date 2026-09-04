@@ -13,6 +13,8 @@
     <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="2.1.13" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="..\..\Firefly\Companion\Characters\CharacterProfile.cs" Link="Characters\CharacterProfile.cs" />
+    <Compile Include="..\..\Firefly\Companion\Characters\CharacterProfileRegistry.cs" Link="Characters\CharacterProfileRegistry.cs" />
     <Compile Include="..\..\Firefly\Companion\Relationship\RelationshipModels.cs" Link="Relationship\RelationshipModels.cs" />
     <Compile Include="..\..\Firefly\Companion\Relationship\RelationshipStore.cs" Link="Relationship\RelationshipStore.cs" />
     <Compile Include="..\..\Firefly\Companion\Memory\IMemoryEmbeddingProvider.cs" Link="Memory\IMemoryEmbeddingProvider.cs" />
@@ -20,6 +22,7 @@
     <Compile Include="..\..\Firefly\Companion\Memory\MemoryModels.cs" Link="Memory\MemoryModels.cs" />
     <Compile Include="..\..\Firefly\Companion\Memory\MemoryCanonicalizer.cs" Link="Memory\MemoryCanonicalizer.cs" />
     <Compile Include="..\..\Firefly\Companion\Events\EventModels.cs" Link="Events\EventModels.cs" />
+    <Compile Include="..\..\Firefly\Companion\Events\EventPresets.cs" Link="Events\EventPresets.cs" />
     <Compile Include="..\..\Firefly\Companion\Events\EventStore.cs" Link="Events\EventStore.cs" />
     <Compile Include="..\..\Firefly\Companion\Events\EventEvaluator.cs" Link="Events\EventEvaluator.cs" />
     <Compile Include="..\..\Firefly\Companion\Events\EventPolicy.cs" Link="Events\EventPolicy.cs" />

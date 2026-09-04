@@ -13,8 +13,12 @@
     <Compile Include="..\..\Firefly\Companion\Memory\MemoryModels.cs" Link="Memory\MemoryModels.cs" />
     <Compile Include="..\..\Firefly\Companion\Relationship\RelationshipModels.cs" Link="Relationship\RelationshipModels.cs" />
     <Compile Include="..\..\Firefly\Companion\Events\EventModels.cs" Link="Events\EventModels.cs" />
+    <Compile Include="..\..\Firefly\Companion\Events\EventPresets.cs" Link="Events\EventPresets.cs" />
     <Compile Include="..\..\Firefly\Companion\Events\EventStore.cs" Link="Events\EventStore.cs" />
     <Compile Include="..\..\Firefly\Companion\Events\EventEvaluator.cs" Link="Events\EventEvaluator.cs" />
     <Compile Include="..\..\Firefly\Companion\Events\EventPolicy.cs" Link="Events\EventPolicy.cs" />
+    <Compile Include="..\..\Firefly\Companion\Events\EventDispatcher.cs" Link="Events\EventDispatcher.cs" />
+    <Compile Include="..\..\Firefly\Companion\Events\EventScheduler.cs" Link="Events\EventScheduler.cs" />
+    <Compile Include="..\..\Firefly\Companion\Events\CompanionEventEngine.cs" Link="Events\CompanionEventEngine.cs" />
   </ItemGroup>
 </Project>

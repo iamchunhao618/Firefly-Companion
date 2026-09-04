@@ -51,7 +51,7 @@
               PointerExited="PetSurface_PointerExited">
             <Grid.ContextFlyout>
                 <MenuFlyout x:Name="PetContextMenu">
-                    <MenuFlyoutItem FontSize="13" IsEnabled="False" Padding="10,4" Text="流萤" />
+                    <MenuFlyoutItem x:Name="CharacterNameMenuItem" FontSize="13" IsEnabled="False" Padding="10,4" Text="流萤" />
                     <MenuFlyoutSeparator />
                     <MenuFlyoutItem Click="ContextChat_Click" FontSize="13" Padding="10,4" Text="💬  对话" />
                     <MenuFlyoutItem x:Name="ContextVoiceItem"
@@ -69,6 +69,79 @@
                         <MenuFlyoutItem Click="VisionScreen_Click" Text="当前屏幕" />
                         <MenuFlyoutItem Click="VisionWindow_Click" Text="当前窗口" />
                         <MenuFlyoutItem IsEnabled="False" Text="框选区域（后续版本）" />
+                    </MenuFlyoutSubItem>
+                    <MenuFlyoutSubItem x:Name="GameCompanionContextMenu"
+                                       FontSize="13"
+                                       Text="🎮  陪我玩游戏">
+                        <MenuFlyoutItem x:Name="GameSelectWindowItem"
+                                        Click="GameSelectWindow_Click"
+                                        Text="选择游戏窗口" />
+                        <MenuFlyoutItem x:Name="GameStartItem"
+                                        Click="GameStart_Click"
+                                        IsEnabled="False"
+                                        Text="开始陪玩" />
+                        <ToggleMenuFlyoutItem x:Name="GamePauseItem"
+                                              Click="GamePause_Click"
+                                              IsEnabled="False"
+                                              Text="暂停观察" />
+                        <MenuFlyoutItem x:Name="GameStopItem"
+                                        Click="GameStop_Click"
+                                        IsEnabled="False"
+                                        Text="停止陪玩" />
+                        <MenuFlyoutSeparator />
+                        <MenuFlyoutSubItem Text="评论频率">
+                            <ToggleMenuFlyoutItem x:Name="GameQuietItem" Click="GameCommentaryMode_Click" Tag="Quiet" Text="安静" />
+                            <ToggleMenuFlyoutItem x:Name="GameNormalItem" Click="GameCommentaryMode_Click" Tag="Normal" Text="正常" />
+                            <ToggleMenuFlyoutItem x:Name="GameChattyItem" Click="GameCommentaryMode_Click" Tag="Chatty" Text="话多" />
+                        </MenuFlyoutSubItem>
+                        <ToggleMenuFlyoutItem x:Name="GameSpoilerItem"
+                                              Click="GamePrivacyOption_Click"
+                                              Text="禁止剧透" />
+                        <ToggleMenuFlyoutItem x:Name="GameBackseatItem"
+                                              Click="GamePrivacyOption_Click"
+                                              Text="不主动给攻略" />
+                        <MenuFlyoutSeparator />
+                        <MenuFlyoutItem x:Name="GameStatusItem"
+                                        IsEnabled="False"
+                                        Text="尚未选择游戏窗口" />
+                    </MenuFlyoutSubItem>
+                    <MenuFlyoutSubItem x:Name="MinecraftAgentContextMenu"
+                                       FontSize="13"
+                                       Text="⛏  Minecraft AI 队友">
+                        <MenuFlyoutItem Click="MinecraftStartHidden_Click"
+                                        Text="启动并隐藏桌宠" />
+                        <MenuFlyoutItem Click="MinecraftOpenControl_Click"
+                                        Text="打开连接与皮肤控制页" />
+                        <ToggleMenuFlyoutItem x:Name="MinecraftChatIntegrationItem"
+                                              Click="MinecraftChatIntegration_Click"
+                                              Text="响应游戏内定向聊天" />
+                        <MenuFlyoutSeparator />
+                        <MenuFlyoutItem x:Name="MinecraftAgentStatusItem"
+                                        IsEnabled="False"
+                                        Text="Bridge 尚未启动" />
+                    </MenuFlyoutSubItem>
+                    <MenuFlyoutSubItem x:Name="YouTubeCompanionContextMenu"
+                                       FontSize="13"
+                                       Text="📺  陪我刷 YouTube">
+                        <MenuFlyoutItem Click="YouTubeOpenSetup_Click"
+                                        Text="打开浏览器扩展配对页" />
+                        <MenuFlyoutItem x:Name="YouTubeStartItem"
+                                        Click="YouTubeStart_Click"
+                                        Text="开始陪看" />
+                        <ToggleMenuFlyoutItem x:Name="YouTubePauseItem"
+                                              Click="YouTubePause_Click"
+                                              IsEnabled="False"
+                                              Text="暂停评论" />
+                        <MenuFlyoutItem x:Name="YouTubeStopItem"
+                                        Click="YouTubeStop_Click"
+                                        IsEnabled="False"
+                                        Text="停止陪看" />
+                        <MenuFlyoutSeparator />
+                        <MenuFlyoutItem IsEnabled="False"
+                                        Text="频率设置：Relationship Lab → YouTube 陪看" />
+                        <MenuFlyoutItem x:Name="YouTubeStatusItem"
+                                        IsEnabled="False"
+                                        Text="尚未启动" />
                     </MenuFlyoutSubItem>
                     <MenuFlyoutItem Click="ContextHistory_Click" FontSize="13" Padding="10,4" Text="📜  历史记录" />
                     <MenuFlyoutItem Click="ContextEvents_Click" FontSize="13" Padding="10,4" Text="🔔  事件记录" />
@@ -100,7 +173,7 @@
                         <MenuFlyoutItem Click="DeveloperLogs_Click" Text="打开日志目录" />
                     </MenuFlyoutSubItem>
                     <MenuFlyoutSeparator />
-                    <MenuFlyoutItem Click="ContextHide_Click" Text="隐藏流萤" />
+                    <MenuFlyoutItem x:Name="ContextHideItem" Click="ContextHide_Click" Text="隐藏流萤" />
                     <MenuFlyoutItem Click="ContextExit_Click" Text="退出" />
                 </MenuFlyout>
             </Grid.ContextFlyout>
@@ -363,6 +436,14 @@
                                       Header="锁定窗口位置"
                                       Toggled="WindowLockToggle_Toggled" />
 
+                        <ComboBox x:Name="CharacterProfileComboBox"
+                                  Header="当前角色"
+                                  SelectionChanged="CharacterProfileComboBox_SelectionChanged" />
+                        <TextBlock x:Name="CharacterProfileHintText"
+                                   FontSize="10"
+                                   Foreground="#90FFFFFF"
+                                   TextWrapping="Wrap" />
+
                         <Grid>
                             <TextBlock Foreground="White" Text="桌宠缩放" />
                             <TextBlock x:Name="ScaleValueText"
@@ -431,7 +512,7 @@
                         <ComboBox x:Name="BubblePositionComboBox"
                                   Header="气泡位置"
                                   SelectionChanged="BubblePositionComboBox_SelectionChanged">
-                            <ComboBoxItem Tag="Auto" Content="自动（小尺寸显示在侧边）" />
+                            <ComboBoxItem Tag="Auto" Content="自动（小尺寸或三月七显示在侧边）" />
                             <ComboBoxItem Tag="Top" Content="角色右上方" />
                             <ComboBoxItem Tag="Side" Content="角色侧边" />
                         </ComboBox>
@@ -617,6 +698,16 @@
                                        Foreground="#AFFFFFFF"
                                        Text="Event Engine 尚未检查"
                                        TextWrapping="Wrap" />
+                            <Border Padding="9" Background="#18FFFFFF" CornerRadius="9">
+                                <StackPanel Spacing="4">
+                                    <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="White" Text="Game Companion Inspector" />
+                                    <TextBlock x:Name="GameCompanionInspectorText"
+                                               FontSize="10"
+                                               Foreground="#AFFFFFFF"
+                                               Text="游戏陪伴尚未运行"
+                                               TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
                             <Border Padding="9" Background="#18FFFFFF" CornerRadius="9">
                                 <StackPanel Spacing="4">
                                     <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="White" Text="Tool Inspector" />

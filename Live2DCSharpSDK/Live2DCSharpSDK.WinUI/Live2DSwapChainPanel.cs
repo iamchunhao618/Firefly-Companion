@@ -223,6 +223,10 @@ public partial class Live2DSwapChainPanel : D3D11SwapChainPanel
 
     public void ResumeRender()
     {
+        // Do not feed the entire hidden duration into Live2D physics on the
+        // first visible frame. A large delta can leave the model off-screen
+        // or otherwise visually invalid after background mode is restored.
+        lastTs = Stopwatch.GetTimestamp();
         RenderPaused = false;
     }
 

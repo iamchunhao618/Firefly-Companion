@@ -441,6 +441,8 @@ config/tool_permissions.json
 # and a redistributable license are added later.
 /model/*
 !/model/README.md
+/March-7th-Live2D/
+/March-7th-GPT-SoVITs/
 /firefly-miao.avif
 
 # Model weights must stay outside version control

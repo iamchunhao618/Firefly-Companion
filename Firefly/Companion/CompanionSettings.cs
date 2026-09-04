@@ -2,11 +2,19 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
+using Firefly.Companion.Characters;
 
 namespace Firefly.Companion;
 
 internal sealed record CompanionSettings
 {
+    public required string ProjectRoot { get; init; }
+    public required CharacterProfile CharacterProfile { get; init; }
+    public required bool IsActiveCharacterExplicit { get; init; }
+    public required bool UsedCharacterFallback { get; init; }
+    public string? CharacterProfileDiagnostic { get; init; }
+    public IReadOnlyList<string> ProfileOverrideKeys { get; init; } = [];
     public required string FastLlmBaseUrl { get; init; }
     public required string FastLlmApiKey { get; init; }
     public required string FastLlmModel { get; init; }
@@ -17,7 +25,12 @@ internal sealed record CompanionSettings
     public required string GptSovitsRefAudio { get; init; }
     public required string GptSovitsPromptText { get; init; }
     public required string GptSovitsPromptLang { get; init; }
+    public required bool GptSovitsRefFree { get; init; }
+    public required string GptSovitsConfigPath { get; init; }
+    public required int GptSovitsSeed { get; init; }
     public required string CharacterConfigPath { get; init; }
+    public required string AvatarDirectory { get; init; }
+    public required string AvatarModelName { get; init; }
     public required string AudioOutputDirectory { get; init; }
     public required string LongTermMemoryDatabasePath { get; init; }
     public required string MemoryEmbeddingBaseUrl { get; init; }
@@ -30,6 +43,9 @@ internal sealed record CompanionSettings
     public required string VisionBaseUrl { get; init; }
     public required string VisionApiKey { get; init; }
     public required string VisionModel { get; init; }
+    public required string YouTubeObserverBaseUrl { get; init; }
+    public required string YouTubeObserverApiKey { get; init; }
+    public required string YouTubeObserverModel { get; init; }
     public required string ToolPermissionsPath { get; init; }
     public required string SearchProvider { get; init; }
     public required string SearchBaseUrl { get; init; }
@@ -56,6 +72,7 @@ internal sealed record CompanionSettings
     public int VisionJpegQuality { get; init; }
     public int VisionTimeoutSeconds { get; init; }
     public int VisionMaxInputMb { get; init; }
+    public int YouTubeObserverTimeoutSeconds { get; init; }
     public bool SearchEnabled { get; init; }
     public int SearchResultCount { get; init; }
     public int SearchTimeoutSeconds { get; init; }
@@ -86,7 +103,12 @@ internal sealed record CompanionSettings
         !string.IsNullOrWhiteSpace(SearchBaseUrl) &&
         !string.IsNullOrWhiteSpace(SearchApiKey);
 
-    public static CompanionSettings Load()
+    public bool IsYouTubeObserverConfigured =>
+        !string.IsNullOrWhiteSpace(YouTubeObserverBaseUrl) &&
+        !string.IsNullOrWhiteSpace(YouTubeObserverApiKey) &&
+        !string.IsNullOrWhiteSpace(YouTubeObserverModel);
+
+    public static CompanionSettings Load(string? persistedActiveCharacterId = null)
     {
         string? envPath = FindEnvFile();
         string root = envPath is null
@@ -101,7 +123,7 @@ internal sealed record CompanionSettings
             string? environmentValue = Environment.GetEnvironmentVariable(key);
             if (!string.IsNullOrWhiteSpace(environmentValue))
                 return environmentValue.Trim();
-            return fileValues.TryGetValue(key, out string? fileValue)
+            return fileValues.TryGetValue(key, out string? fileValue) && !string.IsNullOrWhiteSpace(fileValue)
                 ? fileValue
                 : fallback;
         }
@@ -119,35 +141,83 @@ internal sealed record CompanionSettings
             return string.IsNullOrWhiteSpace(value) ? Get(fallbackKey) : value;
         }
 
+        bool HasConfiguredValue(string key)
+        {
+            string? environmentValue = Environment.GetEnvironmentVariable(key);
+            return !string.IsNullOrWhiteSpace(environmentValue) ||
+                (fileValues.TryGetValue(key, out string? fileValue) && !string.IsNullOrWhiteSpace(fileValue));
+        }
+
+        string configuredCharacterId = Get("ACTIVE_CHARACTER");
+        bool isActiveCharacterExplicit = !string.IsNullOrWhiteSpace(configuredCharacterId);
+        CharacterProfileSelection characterSelection = CharacterProfileRegistry.Select(
+            root,
+            isActiveCharacterExplicit ? configuredCharacterId : persistedActiveCharacterId);
+        CharacterProfile profile = characterSelection.Profile;
+        string[] profileOverrideKeys =
+        [
+            "CHARACTER_CONFIG",
+            "AVATAR_DIRECTORY",
+            "AVATAR_MODEL_NAME",
+            "EMOTION_MAP_CONFIG",
+            "LONG_TERM_MEMORY_DB",
+            "GPT_SOVITS_CONFIG",
+            "GPT_SOVITS_REF_AUDIO",
+            "GPT_SOVITS_PROMPT_TEXT",
+            "GPT_SOVITS_PROMPT_LANG",
+            "GPT_SOVITS_REF_FREE",
+            "GPT_SOVITS_SEED",
+        ];
+
         return new CompanionSettings
         {
+            ProjectRoot = root,
+            CharacterProfile = profile,
+            IsActiveCharacterExplicit = isActiveCharacterExplicit,
+            UsedCharacterFallback = characterSelection.UsedFallback,
+            CharacterProfileDiagnostic = characterSelection.Diagnostic,
+            ProfileOverrideKeys = profileOverrideKeys.Where(HasConfiguredValue).ToArray(),
             FastLlmBaseUrl = Get("FAST_LLM_BASE_URL"),
             FastLlmApiKey = Get("FAST_LLM_API_KEY"),
             FastLlmModel = Get("FAST_LLM_MODEL"),
             AdvancedLlmBaseUrl = Get("ADVANCED_LLM_BASE_URL"),
             AdvancedLlmApiKey = Get("ADVANCED_LLM_API_KEY"),
             AdvancedLlmModel = Get("ADVANCED_LLM_MODEL"),
-            GptSovitsUrl = Get("GPT_SOVITS_URL", "http://127.0.0.1:9880"),
+            GptSovitsUrl = Get("GPT_SOVITS_URL", profile.GptSovitsUrl),
             GptSovitsRefAudio = Resolve(Get(
                 "GPT_SOVITS_REF_AUDIO",
-                ".runtime/GPT-SoVITS/samples/sample_1.wav")),
+                profile.GptSovitsRefAudio)),
             GptSovitsPromptText = Get(
                 "GPT_SOVITS_PROMPT_TEXT",
-                "谢谢你，我们快去体验一下附近的游乐设施吧，目标就暂定为——用光所有代币！"),
-            GptSovitsPromptLang = Get("GPT_SOVITS_PROMPT_LANG", "zh"),
-            CharacterConfigPath = Resolve(Get("CHARACTER_CONFIG", "config/character.yaml")),
+                profile.GptSovitsPromptText),
+            GptSovitsPromptLang = Get("GPT_SOVITS_PROMPT_LANG", profile.GptSovitsPromptLang),
+            GptSovitsRefFree = ParseBool(
+                Get("GPT_SOVITS_REF_FREE", profile.GptSovitsRefFree.ToString(CultureInfo.InvariantCulture)),
+                profile.GptSovitsRefFree),
+            GptSovitsConfigPath = Resolve(Get("GPT_SOVITS_CONFIG", profile.GptSovitsConfigPath)),
+            GptSovitsSeed = ParseInt(
+                Get("GPT_SOVITS_SEED", profile.GptSovitsSeed.ToString(CultureInfo.InvariantCulture)),
+                profile.GptSovitsSeed,
+                -1,
+                int.MaxValue),
+            CharacterConfigPath = Resolve(Get("CHARACTER_CONFIG", profile.CharacterConfigPath)),
+            AvatarDirectory = Resolve(Get("AVATAR_DIRECTORY", profile.AvatarDirectory)),
+            AvatarModelName = Get("AVATAR_MODEL_NAME", profile.AvatarModelName),
             AudioOutputDirectory = Resolve(Get("TTS_OUTPUT_DIR", "artifacts/audio")),
-            LongTermMemoryDatabasePath = Resolve(Get("LONG_TERM_MEMORY_DB", "data/firefly-memory.sqlite3")),
+            LongTermMemoryDatabasePath = Resolve(Get("LONG_TERM_MEMORY_DB", profile.MemoryDatabasePath)),
             MemoryEmbeddingBaseUrl = Get("MEMORY_EMBEDDING_BASE_URL"),
             MemoryEmbeddingApiKey = Get("MEMORY_EMBEDDING_API_KEY", Get("FAST_LLM_API_KEY")),
             MemoryEmbeddingModel = Get("MEMORY_EMBEDDING_MODEL"),
-            EmotionMapPath = Resolve(Get("EMOTION_MAP_CONFIG", "config/emotion_map.yaml")),
+            EmotionMapPath = Resolve(Get("EMOTION_MAP_CONFIG", profile.EmotionMapPath)),
             WhisperUrl = Get("WHISPER_URL", "http://127.0.0.1:10300"),
             WhisperLanguage = Get("WHISPER_LANGUAGE", "zh"),
             VisionProvider = Get("VISION_PROVIDER", "deepseek"),
             VisionBaseUrl = GetWithFallbackKey("VISION_BASE_URL", "FAST_LLM_BASE_URL"),
             VisionApiKey = GetWithFallbackKey("VISION_API_KEY", "FAST_LLM_API_KEY"),
             VisionModel = Get("VISION_MODEL", "deepseek-v4-flash-vision-exp"),
+            YouTubeObserverBaseUrl = Get("YOUTUBE_OBSERVER_BASE_URL", "https://openrouter.ai/api/v1"),
+            YouTubeObserverApiKey = Get("YOUTUBE_OBSERVER_API_KEY", Get("OPENROUTER_API_KEY")),
+            YouTubeObserverModel = Get("YOUTUBE_OBSERVER_MODEL", "google/gemini-3.7-flash"),
             ToolPermissionsPath = Resolve(Get("TOOL_PERMISSIONS_FILE", "config/tool_permissions.json")),
             SearchProvider = Get("SEARCH_PROVIDER", "glm"),
             SearchBaseUrl = Get("SEARCH_BASE_URL", "https://open.bigmodel.cn/api/paas/v4"),
@@ -174,6 +244,7 @@ internal sealed record CompanionSettings
             VisionJpegQuality = ParseInt(Get("VISION_JPEG_QUALITY"), 85, 40, 100),
             VisionTimeoutSeconds = ParseInt(Get("VISION_TIMEOUT_SECONDS"), 60, 10, 300),
             VisionMaxInputMb = ParseInt(Get("VISION_MAX_INPUT_MB"), 20, 1, 100),
+            YouTubeObserverTimeoutSeconds = ParseInt(Get("YOUTUBE_OBSERVER_TIMEOUT_SECONDS"), 240, 30, 900),
             SearchEnabled = ParseBool(Get("SEARCH_ENABLED", "true"), true),
             SearchResultCount = ParseInt(Get("SEARCH_RESULT_COUNT"), 6, 1, 20),
             SearchTimeoutSeconds = ParseInt(Get("SEARCH_TIMEOUT_SECONDS"), 20, 3, 120),

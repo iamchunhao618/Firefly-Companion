@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Firefly YouTube Companion",
+  "version": "0.1.0",
+  "description": "将当前 YouTube 视频和播放时间安全地发送给本机 Firefly Companion。",
+  "permissions": ["storage"],
+  "host_permissions": ["http://127.0.0.1:31879/*", "https://www.youtube.com/*", "https://m.youtube.com/*"],
+  "background": { "service_worker": "service-worker.js" },
+  "action": { "default_popup": "popup.html", "default_title": "Firefly YouTube Companion" },
+  "content_scripts": [{
+    "matches": ["https://www.youtube.com/*", "https://m.youtube.com/*"],
+    "js": ["content.js"],
+    "run_at": "document_idle"
+  }]
+}

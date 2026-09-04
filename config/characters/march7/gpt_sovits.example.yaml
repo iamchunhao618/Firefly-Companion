@@ -1,0 +1,10 @@
+# Put a completed copy at .runtime/characters/march7/voice/gpt-sovits.yaml.
+# The launcher verifies the custom weight paths in that local-only file.
+custom:
+  bert_base_path: GPT_SoVITS/pretrained_models/chinese-roberta-wwm-ext-large
+  cnhuhbert_base_path: GPT_SoVITS/pretrained_models/chinese-hubert-base
+  device: cpu
+  is_half: false
+  t2s_weights_path: GPT_weights/REPLACE_WITH_MARCH7_GPT_WEIGHT.ckpt
+  version: v1
+  vits_weights_path: SoVITS_weights/REPLACE_WITH_MARCH7_SOVITS_WEIGHT.pth

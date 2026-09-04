@@ -1,4 +1,5 @@
 using Firefly.Companion.Events;
+using Firefly.Companion.Characters;
 using Firefly.Companion.Memory;
 using Firefly.Companion.Relationship;
 using Microsoft.Win32;
@@ -11,6 +12,8 @@ namespace Firefly.RelationshipLab;
 
 public partial class MainWindow : Window
 {
+    private readonly string _projectRoot;
+    private readonly LabSettingsStore _settingsStore;
     private RelationshipStore? _relationshipStore;
     private MemoryLabStore? _memoryStore;
     private EventStore? _eventStore;
@@ -20,12 +23,155 @@ public partial class MainWindow : Window
     private bool _updatingControls;
     private bool _updatingMemoryEditor;
     private bool _preserveNoInteraction;
+    private bool _updatingCharacterSelection;
+    private bool _updatingGameFrequencyControls;
+    private bool _updatingYouTubeFrequencyControls;
+    private CharacterProfile? _characterProfile;
 
     public MainWindow()
     {
         InitializeComponent();
-        DatabasePathBox.Text = LocateDefaultDatabase();
+        _projectRoot = LocateProjectRoot();
+        _settingsStore = new LabSettingsStore(_projectRoot);
+        InitializeCharacterSelector();
+        InitializeEventPresets();
+        string? databaseArgument = Environment.GetCommandLineArgs().Skip(1).FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(databaseArgument))
+            DatabasePathBox.Text = Path.GetFullPath(databaseArgument);
+        ApplyEventPolicy(_settingsStore.LoadEventPolicy());
+        ApplyGameCommentarySettings(_settingsStore.LoadGameCommentarySettings());
+        ApplyYouTubeCommentarySettings(_settingsStore.LoadYouTubeCommentarySettings());
         Loaded += async (_, _) => await LoadDatabaseAsync();
+    }
+
+    private string ActiveCharacterName => _characterProfile?.DisplayName ?? "当前角色";
+
+    private void InitializeEventPresets()
+    {
+        EventPresetBox.ItemsSource = EventPresetLibrary.All;
+        EventPresetBox.DisplayMemberPath = nameof(EventPresetDefinition.DisplayName);
+        EventPresetTimingBox.ItemsSource = new EventTimingOption[]
+        {
+            new("now", "尽快（下一次检查）"),
+            new("hour", "1 小时后"),
+            new("evening", "今晚 20:00"),
+            new("tomorrow", "明早 09:00")
+        };
+        EventPresetTimingBox.DisplayMemberPath = nameof(EventTimingOption.DisplayName);
+        EventPresetBox.SelectedIndex = 0;
+        EventPresetTimingBox.SelectedIndex = 0;
+        UpdateEventPresetDescription();
+    }
+
+    private void EventPreset_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
+        UpdateEventPresetDescription();
+
+    private void UpdateEventPresetDescription()
+    {
+        EventPresetDescriptionText.Text = EventPresetBox.SelectedItem is EventPresetDefinition preset
+            ? preset.Description
+            : "请选择一种互动意图。";
+    }
+
+    private async void QueuePresetEvent_Click(object sender, RoutedEventArgs e)
+    {
+        if (_eventStore is null)
+        {
+            StatusText.Text = "请先连接数据库。";
+            return;
+        }
+        if (EventPresetBox.SelectedItem is not EventPresetDefinition preset ||
+            EventPresetTimingBox.SelectedItem is not EventTimingOption timing)
+        {
+            StatusText.Text = "请选择预设和发送时间。";
+            return;
+        }
+
+        try
+        {
+            DateTimeOffset scheduledFor = ResolvePresetSchedule(timing.Key);
+            EventCandidate candidate = EventPresetLibrary.CreateCandidate(
+                preset,
+                scheduledFor,
+                DateTimeOffset.UtcNow);
+            CompanionEventRecord? record = await _eventStore.TryCreateAsync(candidate, CancellationToken.None);
+            if (record is null)
+            {
+                StatusText.Text = "相同预设已安排在这一分钟，无需重复加入。";
+                return;
+            }
+
+            await RefreshEventHistoryAsync(record.Id);
+            StatusText.Text =
+                $"已安排“{preset.Title}” · {scheduledFor.ToLocalTime():MM-dd HH:mm}。" +
+                "主程序会在下一次事件检查时应用静默时间、频率和忙碌状态规则。";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"安排预设事件失败：{ex.Message}";
+        }
+    }
+
+    private static DateTimeOffset ResolvePresetSchedule(string timingKey)
+    {
+        DateTimeOffset now = DateTimeOffset.Now;
+        if (timingKey == "now")
+            return now;
+        if (timingKey == "hour")
+            return now.AddHours(1);
+
+        DateTime localDateTime = timingKey == "evening"
+            ? DateTime.Today.AddHours(20)
+            : DateTime.Today.AddDays(1).AddHours(9);
+        if (timingKey == "evening" && localDateTime <= DateTime.Now)
+            localDateTime = localDateTime.AddDays(1);
+        return new DateTimeOffset(localDateTime, TimeZoneInfo.Local.GetUtcOffset(localDateTime));
+    }
+
+    private void InitializeCharacterSelector()
+    {
+        IReadOnlyList<CharacterProfile> profiles = CharacterProfileRegistry.ListAvailable(_projectRoot);
+        CharacterBox.ItemsSource = profiles
+            .Select(profile => new CharacterOption(profile))
+            .ToArray();
+        CharacterBox.DisplayMemberPath = nameof(CharacterOption.DisplayName);
+
+        string activeId = _settingsStore.ActiveCharacterId;
+        CharacterOption? selected = CharacterBox.Items.OfType<CharacterOption>()
+            .FirstOrDefault(option => string.Equals(option.Id, activeId, StringComparison.OrdinalIgnoreCase))
+            ?? CharacterBox.Items.OfType<CharacterOption>().FirstOrDefault();
+        _updatingCharacterSelection = true;
+        try
+        {
+            CharacterBox.SelectedItem = selected;
+            if (selected is not null)
+                ApplyCharacterContext(selected.Profile);
+        }
+        finally
+        {
+            _updatingCharacterSelection = false;
+        }
+    }
+
+    private async void Character_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updatingCharacterSelection || CharacterBox.SelectedItem is not CharacterOption selected)
+            return;
+        ApplyCharacterContext(selected.Profile);
+        await LoadDatabaseAsync();
+    }
+
+    private void ApplyCharacterContext(CharacterProfile profile)
+    {
+        _characterProfile = profile;
+        DatabasePathBox.Text = profile.MemoryDatabasePath;
+        Title = $"{profile.DisplayName} · Relationship, Memory & Event Lab";
+        LabTitleText.Text = $"{profile.DisplayName} · Relationship, Memory & Event Lab";
+        LabDescriptionText.Text = $"管理 {profile.DisplayName} 使用的 Relationship、长期记忆与主动事件设置。切换这里只改变管理对象，不会切换桌宠。";
+        CurrentUnderstandingTitle.Text = $"{profile.DisplayName} 当前对你的认识";
+        CurrentUnderstandingDescription.Text = "这些是当前有效、可能进入下一轮对话上下文的长期认识。";
+        CharacterDataNotice.Text = "同一数据库会共享关系与记忆。";
+        EventPolicyHintText.Text = $"保存后会写入主程序的用户设置；{profile.DisplayName} 下次启动时会使用这些主动事件规则。";
     }
 
     private async void Browse_Click(object sender, RoutedEventArgs e)
@@ -52,7 +198,7 @@ public partial class MainWindow : Window
     {
         try
         {
-            SetBusy("正在读取 Firefly 的关系状态与长期记忆…");
+            SetBusy($"正在读取 {ActiveCharacterName} 的关系状态与长期记忆…");
             string path = Path.GetFullPath(DatabasePathBox.Text.Trim());
             RelationshipStore relationshipCandidate = new(path);
             MemoryLabStore memoryCandidate = new(path);
@@ -71,7 +217,7 @@ public partial class MainWindow : Window
             ApplyState(state);
             await RefreshMemoryAsync();
             await RefreshEventHistoryAsync();
-            StatusText.Text = $"已连接 · {path}";
+            StatusText.Text = $"已连接 {ActiveCharacterName} · {path}";
         }
         catch (Exception ex)
         {
@@ -93,7 +239,7 @@ public partial class MainWindow : Window
             int activeDays = ParseNonNegativeInt(ActiveDaysBox.Text, "Active days");
             double daysSinceInteraction = ParseNonNegativeDouble(DaysSinceInteractionBox.Text, "离线天数");
             DateTimeOffset now = DateTimeOffset.UtcNow;
-            DateTimeOffset? lastInteraction = _preserveNoInteraction && interactionCount == 0 && daysSinceInteraction == 0
+            DateTimeOffset? lastInteraction = NeverInteractedCheckBox.IsChecked == true
                 ? null
                 : now - TimeSpan.FromDays(Math.Min(daysSinceInteraction, 36500));
             RelationshipState edited = (_state with
@@ -190,7 +336,7 @@ public partial class MainWindow : Window
         if (_memoryStore is null || _selectedMemory is null)
             return;
         string prompt = _selectedMemory.IsCurrent && _selectedMemory.IsSemantic
-            ? "这会删除当前有效版本。它不会自动恢复旧版本，流萤将不再把这条认识用于对话。确定删除吗？"
+            ? $"这会删除当前有效版本。它不会自动恢复旧版本，{ActiveCharacterName} 将不再把这条认识用于对话。确定删除吗？"
             : "确定删除选中的记忆版本吗？此操作无法自动撤销。";
         if (MessageBox.Show(this, prompt, "删除记忆", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
             return;
@@ -246,7 +392,7 @@ public partial class MainWindow : Window
             return;
         try
         {
-            SetBusy("正在读取 Firefly 的实际召回诊断…");
+            SetBusy($"正在读取 {ActiveCharacterName} 的实际召回诊断…");
             string root = LocateProjectRoot(DatabasePathBox.Text.Trim());
             IReadOnlyList<MemoryRecallDiagnostic> diagnostics = await _memoryStore.GetRecallDiagnosticsAsync(
                 root,
@@ -256,7 +402,7 @@ public partial class MainWindow : Window
             if (!string.IsNullOrWhiteSpace(filter))
                 diagnostics = diagnostics.Where(item => item.Query.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToArray();
             RecallDiagnosticsList.ItemsSource = diagnostics.Count == 0
-                ? ["没有匹配的真实召回日志。请先在 Firefly 中提出相关问题，再回到此处重新读取。"]
+                ? [$"没有匹配的真实召回日志。请先与 {ActiveCharacterName} 进行相关对话，再回到此处重新读取。"]
                 : diagnostics.Select(item => item.DisplayText).ToArray();
             StatusText.Text = diagnostics.Count == 0
                 ? "未找到匹配的真实召回日志。"
@@ -278,7 +424,7 @@ public partial class MainWindow : Window
             ShowHistoryCheckBox.IsChecked == true,
             CancellationToken.None);
         CurrentUnderstandingList.ItemsSource = summary.CurrentUnderstanding.Count == 0
-            ? ["暂时还没有已确认的长期认识。"]
+            ? [$"{ActiveCharacterName} 暂时还没有已确认的长期认识。"]
             : summary.CurrentUnderstanding.Select(item => item.DisplayText).ToArray();
         MemoryOverviewText.Text = $"当前有效认识：{summary.CurrentFacts} 条\n" +
                                   $"已覆盖的历史版本：{summary.HistoricalFacts} 条\n" +
@@ -348,15 +494,15 @@ public partial class MainWindow : Window
             EventCandidate candidate = new(
                 CompanionEventTypes.MemoryCallback,
                 50,
-                "Relationship Lab 手动创建的测试事件。",
+                $"{ActiveCharacterName} Relationship Lab 手动创建的测试事件。",
                 "{\"source\":\"relationship_lab\",\"note\":\"manual test event\"}",
                 $"lab-test:{Guid.CreateVersion7():N}",
                 now);
             CompanionEventRecord? record = await _eventStore.TryCreateAsync(candidate, CancellationToken.None);
             if (record is not null)
-                await _eventStore.MarkAsync(record.Id, CompanionEventStatuses.Generated, "Relationship Lab 测试事件", null, CancellationToken.None);
+                await _eventStore.MarkAsync(record.Id, CompanionEventStatuses.Generated, $"{ActiveCharacterName} Relationship Lab 测试事件", null, CancellationToken.None);
             await RefreshEventHistoryAsync(record?.Id);
-            StatusText.Text = "已写入一个独立测试事件，不会占用真实候选的去重键。";
+            StatusText.Text = $"已为 {ActiveCharacterName} 写入一个独立测试事件，不会占用真实候选的去重键。";
         }
         catch (Exception ex)
         {
@@ -388,6 +534,9 @@ public partial class MainWindow : Window
         SelectedEventSummaryText.Text =
             $"{_selectedEvent.TypeLabel} · {_selectedEvent.StatusLabel}\n" +
             $"创建：{_selectedEvent.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n" +
+            (_selectedEvent.ScheduledFor is DateTimeOffset scheduledFor
+                ? $"计划：{scheduledFor.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n"
+                : string.Empty) +
             $"原因：{_selectedEvent.TriggerReason}\n" +
             (string.IsNullOrWhiteSpace(_selectedEvent.RejectionReason)
                 ? string.Empty
@@ -436,6 +585,277 @@ public partial class MainWindow : Window
             quietEnd,
             memoryProbability,
             absenceProbability).Normalize();
+    }
+
+    private void ApplyEventPolicy(EventPolicySettings settings)
+    {
+        EventEnabledCheckBox.IsChecked = settings.Enabled;
+        EventMaxPerDayBox.Text = settings.MaxEventsPerDay.ToString(CultureInfo.InvariantCulture);
+        EventIntervalBox.Text = settings.MinimumIntervalHours.ToString("0.##", CultureInfo.InvariantCulture);
+        QuietStartBox.Text = settings.QuietHoursStart.ToString("HH:mm", CultureInfo.InvariantCulture);
+        QuietEndBox.Text = settings.QuietHoursEnd.ToString("HH:mm", CultureInfo.InvariantCulture);
+        MemoryProbabilityBox.Text = settings.MemoryCallbackProbability.ToString("0.##", CultureInfo.InvariantCulture);
+        AbsenceProbabilityBox.Text = settings.AbsenceProbability.ToString("0.##", CultureInfo.InvariantCulture);
+    }
+
+    private void ReloadEventPolicy_Click(object sender, RoutedEventArgs e)
+    {
+        ApplyEventPolicy(_settingsStore.LoadEventPolicy());
+        StatusText.Text = "已重新读取主程序的主动事件设置。";
+    }
+
+    private void SaveEventPolicy_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            EventPolicySettings settings = BuildEventLabSettings();
+            _settingsStore.SaveEventPolicy(settings);
+            ApplyEventPolicy(settings);
+            StatusText.Text = "主动事件设置已保存；重新启动桌宠后即可使用新规则。";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"保存主动事件设置失败：{ex.Message}";
+        }
+    }
+
+    private GameCommentaryLabSettings BuildGameCommentarySettings()
+    {
+        int targetSeconds = ParseNonNegativeInt(GameTargetIntervalBox.Text, "希望评论间隔");
+        int minimumSeconds = ParseNonNegativeInt(GameMinimumIntervalBox.Text, "绝对最短间隔");
+        int maximumPerTenMinutes = ParseNonNegativeInt(GameMaximumCommentsBox.Text, "10 分钟评论上限");
+        double minimumScore = ParseNonNegativeDouble(GameMinimumScoreBox.Text, "最低值得说话分数");
+        if (targetSeconds is < 10 or > 600)
+            throw new InvalidOperationException("希望评论间隔必须在 10–600 秒之间。");
+        if (minimumSeconds is < 5 || minimumSeconds > targetSeconds)
+            throw new InvalidOperationException("绝对最短间隔必须在 5 秒到目标间隔之间。");
+        if (maximumPerTenMinutes is < 1 or > 60)
+            throw new InvalidOperationException("10 分钟评论上限必须在 1–60 之间。");
+        if (minimumScore is < 0.20 or > 0.90)
+            throw new InvalidOperationException("最低值得说话分数必须在 0.20–0.90 之间。");
+        return new GameCommentaryLabSettings(
+            GameCustomFrequencyCheckBox.IsChecked == true,
+            targetSeconds,
+            minimumSeconds,
+            maximumPerTenMinutes,
+            minimumScore,
+            GameExperimentalAlwaysRespondCheckBox.IsChecked == true,
+            GameExperimentalDisableStaleRejectionCheckBox.IsChecked == true).Normalize();
+    }
+
+    private void ApplyGameCommentarySettings(GameCommentaryLabSettings settings)
+    {
+        GameCommentaryLabSettings normalized = settings.Normalize();
+        _updatingGameFrequencyControls = true;
+        try
+        {
+            GameCustomFrequencyCheckBox.IsChecked = normalized.CustomFrequencyEnabled;
+            GameTargetIntervalBox.Text = normalized.TargetIntervalSeconds.ToString(CultureInfo.InvariantCulture);
+            GameMinimumIntervalBox.Text = normalized.MinimumIntervalSeconds.ToString(CultureInfo.InvariantCulture);
+            GameMaximumCommentsBox.Text = normalized.MaximumPerTenMinutes.ToString(CultureInfo.InvariantCulture);
+            GameMinimumScoreBox.Text = normalized.MinimumScore.ToString("0.00", CultureInfo.InvariantCulture);
+            GameExperimentalAlwaysRespondCheckBox.IsChecked = normalized.ExperimentalAlwaysRespond;
+            GameExperimentalDisableStaleRejectionCheckBox.IsChecked = normalized.ExperimentalDisableStaleRejection;
+        }
+        finally
+        {
+            _updatingGameFrequencyControls = false;
+        }
+        UpdateGameFrequencySummary();
+    }
+
+    private void GameFrequencyThirtySeconds_Click(object sender, RoutedEventArgs e) =>
+        ApplyGameCommentarySettings(new GameCommentaryLabSettings(
+            true, 30, 20, 20, 0.42,
+            GameExperimentalAlwaysRespondCheckBox.IsChecked == true,
+            GameExperimentalDisableStaleRejectionCheckBox.IsChecked == true));
+
+    private void GameFrequencyBalanced_Click(object sender, RoutedEventArgs e) =>
+        ApplyGameCommentarySettings(new GameCommentaryLabSettings(
+            true, 60, 25, 10, 0.50,
+            GameExperimentalAlwaysRespondCheckBox.IsChecked == true,
+            GameExperimentalDisableStaleRejectionCheckBox.IsChecked == true));
+
+    private void GameFrequencyRelaxed_Click(object sender, RoutedEventArgs e) =>
+        ApplyGameCommentarySettings(new GameCommentaryLabSettings(
+            true, 120, 45, 5, 0.60,
+            GameExperimentalAlwaysRespondCheckBox.IsChecked == true,
+            GameExperimentalDisableStaleRejectionCheckBox.IsChecked == true));
+
+    private void GameFrequencyControlChanged(object sender, RoutedEventArgs e)
+    {
+        if (!_updatingGameFrequencyControls)
+            UpdateGameFrequencySummary();
+    }
+
+    private void UpdateGameFrequencySummary()
+    {
+        if (GameFrequencySummaryText is null)
+            return;
+        bool enabled = GameCustomFrequencyCheckBox?.IsChecked == true;
+        bool targetValid = int.TryParse(GameTargetIntervalBox?.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int target);
+        bool minimumValid = int.TryParse(GameMinimumIntervalBox?.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int minimum);
+        bool maximumValid = int.TryParse(GameMaximumCommentsBox?.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int maximum);
+        bool scoreValid = double.TryParse(GameMinimumScoreBox?.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double score);
+        if (!targetValid || !minimumValid || !maximumValid || !scoreValid)
+        {
+            GameFrequencySummaryText.Text = "请填写有效数字；保存时会检查安全范围。";
+            return;
+        }
+        double theoretical = Math.Min(maximum, 600d / Math.Max(1, target));
+        string experimental = GameExperimentalAlwaysRespondCheckBox?.IsChecked == true ||
+                              GameExperimentalDisableStaleRejectionCheckBox?.IsChecked == true
+            ? $" 实验：每次观察必回={GameExperimentalAlwaysRespondCheckBox?.IsChecked == true}，关闭 stale={GameExperimentalDisableStaleRejectionCheckBox?.IsChecked == true}。"
+            : string.Empty;
+        GameFrequencySummaryText.Text = enabled
+            ? $"已启用：目标约 {target} 秒一次，普通评论至少间隔 {minimum} 秒，10 分钟上限 {maximum} 条，触发分数 ≥ {score:0.00}。按目标间隔估算，活跃且没有对白打断时约 {theoretical:0.#} 条 / 10 分钟。{experimental}"
+            : $"当前未启用自定义频率；主程序仍使用桌宠菜单中的“安静 / 正常 / 话多”预设。{experimental}";
+    }
+
+    private void ReloadGameFrequency_Click(object sender, RoutedEventArgs e)
+    {
+        ApplyGameCommentarySettings(_settingsStore.LoadGameCommentarySettings());
+        StatusText.Text = "已重新读取主程序的陪玩评论频率。";
+    }
+
+    private void SaveGameFrequency_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            GameCommentaryLabSettings settings = BuildGameCommentarySettings();
+            _settingsStore.SaveGameCommentarySettings(settings);
+            ApplyGameCommentarySettings(settings);
+            StatusText.Text = settings.CustomFrequencyEnabled
+                ? $"陪玩频率已保存：目标约 {settings.TargetIntervalSeconds} 秒一次。请重启桌宠后开始新的陪玩 session。"
+                : "自定义陪玩频率已关闭；请重启桌宠后使用安静 / 正常 / 话多预设。";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"保存陪玩频率失败：{ex.Message}";
+        }
+    }
+
+    private YouTubeCommentaryLabSettings BuildYouTubeCommentarySettings()
+    {
+        int targetSeconds = ParseNonNegativeInt(YouTubeTargetIntervalBox.Text, "YouTube 希望评论间隔");
+        int minimumSeconds = ParseNonNegativeInt(YouTubeMinimumIntervalBox.Text, "YouTube 绝对最短间隔");
+        int maximumPerTenMinutes = ParseNonNegativeInt(YouTubeMaximumCommentsBox.Text, "YouTube 10 分钟评论上限");
+        double minimumScore = ParseNonNegativeDouble(YouTubeMinimumScoreBox.Text, "YouTube 最低值得说话分数");
+        if (targetSeconds is < 10 or > 600)
+            throw new InvalidOperationException("YouTube 希望评论间隔必须在 10–600 秒之间。");
+        if (minimumSeconds is < 5 || minimumSeconds > targetSeconds)
+            throw new InvalidOperationException("YouTube 绝对最短间隔必须在 5 秒到目标间隔之间。");
+        if (maximumPerTenMinutes is < 1 or > 60)
+            throw new InvalidOperationException("YouTube 10 分钟评论上限必须在 1–60 之间。");
+        if (minimumScore is < 0.20 or > 0.90)
+            throw new InvalidOperationException("YouTube 最低值得说话分数必须在 0.20–0.90 之间。");
+        return new YouTubeCommentaryLabSettings(
+            YouTubeUseGameSettingsCheckBox.IsChecked == true,
+            GetSelectedValue(YouTubeCommentaryModeBox),
+            YouTubeCustomFrequencyCheckBox.IsChecked == true,
+            targetSeconds,
+            minimumSeconds,
+            maximumPerTenMinutes,
+            minimumScore,
+            YouTubeExperimentalAlwaysRespondCheckBox.IsChecked == true).Normalize();
+    }
+
+    private void ApplyYouTubeCommentarySettings(YouTubeCommentaryLabSettings settings)
+    {
+        YouTubeCommentaryLabSettings normalized = settings.Normalize();
+        _updatingYouTubeFrequencyControls = true;
+        try
+        {
+            YouTubeUseGameSettingsCheckBox.IsChecked = normalized.UseGameSettings;
+            SelectComboByContent(YouTubeCommentaryModeBox, normalized.CommentaryMode);
+            YouTubeCustomFrequencyCheckBox.IsChecked = normalized.CustomFrequencyEnabled;
+            YouTubeTargetIntervalBox.Text = normalized.TargetIntervalSeconds.ToString(CultureInfo.InvariantCulture);
+            YouTubeMinimumIntervalBox.Text = normalized.MinimumIntervalSeconds.ToString(CultureInfo.InvariantCulture);
+            YouTubeMaximumCommentsBox.Text = normalized.MaximumPerTenMinutes.ToString(CultureInfo.InvariantCulture);
+            YouTubeMinimumScoreBox.Text = normalized.MinimumScore.ToString("0.00", CultureInfo.InvariantCulture);
+            YouTubeExperimentalAlwaysRespondCheckBox.IsChecked = normalized.ExperimentalAlwaysRespond;
+        }
+        finally
+        {
+            _updatingYouTubeFrequencyControls = false;
+        }
+        UpdateYouTubeFrequencySummary();
+    }
+
+    private void YouTubeFrequencyThirtySeconds_Click(object sender, RoutedEventArgs e) =>
+        ApplyYouTubeCommentarySettings(new YouTubeCommentaryLabSettings(
+            false, "Chatty", true, 30, 20, 20, 0.42,
+            YouTubeExperimentalAlwaysRespondCheckBox.IsChecked == true));
+
+    private void YouTubeFrequencyBalanced_Click(object sender, RoutedEventArgs e) =>
+        ApplyYouTubeCommentarySettings(new YouTubeCommentaryLabSettings(
+            false, "Normal", true, 60, 25, 10, 0.50,
+            YouTubeExperimentalAlwaysRespondCheckBox.IsChecked == true));
+
+    private void YouTubeFrequencyRelaxed_Click(object sender, RoutedEventArgs e) =>
+        ApplyYouTubeCommentarySettings(new YouTubeCommentaryLabSettings(
+            false, "Quiet", true, 120, 45, 5, 0.60,
+            YouTubeExperimentalAlwaysRespondCheckBox.IsChecked == true));
+
+    private void YouTubeFrequencyControlChanged(object sender, RoutedEventArgs e)
+    {
+        if (!_updatingYouTubeFrequencyControls)
+            UpdateYouTubeFrequencySummary();
+    }
+
+    private void UpdateYouTubeFrequencySummary()
+    {
+        if (YouTubeFrequencySummaryText is null || YouTubeIndependentSettingsPanel is null)
+            return;
+        bool useGame = YouTubeUseGameSettingsCheckBox?.IsChecked == true;
+        YouTubeIndependentSettingsPanel.IsEnabled = !useGame;
+        YouTubeIndependentSettingsPanel.Opacity = useGame ? 0.55 : 1.0;
+        if (useGame)
+        {
+            YouTubeFrequencySummaryText.Text = "当前跟随“游戏陪玩频率”，包括它的自定义间隔与 Experimental 开关。取消勾选后才能单独调整 YouTube。";
+            return;
+        }
+
+        bool enabled = YouTubeCustomFrequencyCheckBox?.IsChecked == true;
+        bool targetValid = int.TryParse(YouTubeTargetIntervalBox?.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int target);
+        bool minimumValid = int.TryParse(YouTubeMinimumIntervalBox?.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int minimum);
+        bool maximumValid = int.TryParse(YouTubeMaximumCommentsBox?.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int maximum);
+        bool scoreValid = double.TryParse(YouTubeMinimumScoreBox?.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double score);
+        if (!targetValid || !minimumValid || !maximumValid || !scoreValid)
+        {
+            YouTubeFrequencySummaryText.Text = "请填写有效数字；保存时会检查安全范围。";
+            return;
+        }
+        string mode = (YouTubeCommentaryModeBox?.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "正常";
+        string experimental = YouTubeExperimentalAlwaysRespondCheckBox?.IsChecked == true
+            ? " Experimental 已开启：每个有效时间轴事件都会尝试回复，并跳过主题去重与普通频率策略。"
+            : string.Empty;
+        YouTubeFrequencySummaryText.Text = enabled
+            ? $"YouTube 独立自定义频率：目标约 {target} 秒、最短 {minimum} 秒、10 分钟上限 {maximum} 条、触发分数 ≥ {score:0.00}。只有时间轴中存在候选事件才会说话。{experimental}"
+            : $"YouTube 使用“{mode}”预设。{experimental}";
+    }
+
+    private void ReloadYouTubeFrequency_Click(object sender, RoutedEventArgs e)
+    {
+        ApplyYouTubeCommentarySettings(_settingsStore.LoadYouTubeCommentarySettings());
+        StatusText.Text = "已重新读取主程序的 YouTube 陪看频率。";
+    }
+
+    private void SaveYouTubeFrequency_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            YouTubeCommentaryLabSettings settings = BuildYouTubeCommentarySettings();
+            _settingsStore.SaveYouTubeCommentarySettings(settings);
+            ApplyYouTubeCommentarySettings(settings);
+            StatusText.Text = settings.UseGameSettings
+                ? "YouTube 已设为跟随游戏陪玩频率。请重启桌宠后开始新的陪看 session。"
+                : $"YouTube 独立频率已保存：{(settings.CustomFrequencyEnabled ? $"目标约 {settings.TargetIntervalSeconds} 秒" : settings.CommentaryMode)}。请重启桌宠后开始新的陪看 session。";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"保存 YouTube 陪看频率失败：{ex.Message}";
+        }
     }
 
     private MemoryLabEdit BuildMemoryEdit()
@@ -590,6 +1010,16 @@ public partial class MainWindow : Window
         SyncMetricBoxes();
     }
 
+    private void NeverInteractedChanged(object sender, RoutedEventArgs e)
+    {
+        if (!IsInitialized)
+            return;
+        bool neverInteracted = NeverInteractedCheckBox.IsChecked == true;
+        DaysSinceInteractionBox.IsEnabled = !neverInteracted;
+        if (neverInteracted)
+            DaysSinceInteractionBox.Text = "0";
+    }
+
     private void NewUserPreset_Click(object sender, RoutedEventArgs e)
     {
         RelationshipState preset = RelationshipState.CreateNew(DateTimeOffset.UtcNow);
@@ -667,6 +1097,8 @@ public partial class MainWindow : Window
             InteractionCountBox.Text = state.InteractionCount.ToString(CultureInfo.InvariantCulture);
             ActiveDaysBox.Text = state.ActiveDays.ToString(CultureInfo.InvariantCulture);
             _preserveNoInteraction = state.LastInteractionAt is null;
+            NeverInteractedCheckBox.IsChecked = _preserveNoInteraction;
+            DaysSinceInteractionBox.IsEnabled = !_preserveNoInteraction;
             DaysSinceInteractionBox.Text = state.LastInteractionAt is null
                 ? "0"
                 : Math.Max(0, (DateTimeOffset.UtcNow - state.LastInteractionAt.Value).TotalDays)
@@ -711,34 +1143,20 @@ public partial class MainWindow : Window
         double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) ||
         double.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out value);
 
-    private static string LocateDefaultDatabase()
+    private static string LocateProjectRoot()
     {
-        string? argument = Environment.GetCommandLineArgs().Skip(1).FirstOrDefault();
-        if (!string.IsNullOrWhiteSpace(argument))
-            return Path.GetFullPath(argument);
-
         foreach (string start in new[] { Environment.CurrentDirectory, AppContext.BaseDirectory })
         {
             DirectoryInfo? directory = new(Path.GetFullPath(start));
             while (directory is not null)
             {
-                string envPath = Path.Combine(directory.FullName, ".env");
-                if (File.Exists(envPath))
-                {
-                    string? setting = File.ReadLines(envPath)
-                        .Select(line => line.Trim())
-                        .FirstOrDefault(line => line.StartsWith("LONG_TERM_MEMORY_DB=", StringComparison.Ordinal));
-                    string value = setting is null
-                        ? Path.Combine("data", "firefly-memory.sqlite3")
-                        : setting.Split('=', 2)[1].Trim().Trim('"', '\'');
-                    return Path.IsPathRooted(value)
-                        ? Path.GetFullPath(value)
-                        : Path.GetFullPath(Path.Combine(directory.FullName, value));
-                }
+                if (File.Exists(Path.Combine(directory.FullName, "Firefly.slnx")) ||
+                    Directory.Exists(Path.Combine(directory.FullName, "config", "characters")))
+                    return directory.FullName;
                 directory = directory.Parent;
             }
         }
-        return Path.GetFullPath(Path.Combine(Environment.CurrentDirectory, "data", "firefly-memory.sqlite3"));
+        return Path.GetFullPath(Environment.CurrentDirectory);
     }
 
     private static string LocateProjectRoot(string databasePath)
@@ -760,3 +1178,11 @@ public partial class MainWindow : Window
         base.OnClosed(e);
     }
 }
+
+internal sealed record CharacterOption(CharacterProfile Profile)
+{
+    public string Id => Profile.Id;
+    public string DisplayName => $"{Profile.DisplayName} ({Profile.Id})";
+}
+
+internal sealed record EventTimingOption(string Key, string DisplayName);

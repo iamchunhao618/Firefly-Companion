@@ -32,6 +32,7 @@
 		<PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
 		<PackageReference Include="H.NotifyIcon.WinUI" Version="2.4.1" />
 		<PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.10" />
+		<PackageReference Include="Microsoft.Graphics.Win2D" Version="1.4.0" />
 		<PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="2.1.13" />
 		<PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.8249" />
 		<PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260529003" />
@@ -56,6 +57,14 @@
 		</Content>
 		<Content Include="..\config\emotion_map.yaml">
 			<Link>config\emotion_map.yaml</Link>
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+		</Content>
+		<Content Include="..\config\characters\**">
+			<Link>config\characters\%(RecursiveDir)%(Filename)%(Extension)</Link>
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+		</Content>
+		<Content Include="..\config\minecraft\**">
+			<Link>config\minecraft\%(RecursiveDir)%(Filename)%(Extension)</Link>
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</Content>
 		<Content Include="..\config\user-settings.example.json">

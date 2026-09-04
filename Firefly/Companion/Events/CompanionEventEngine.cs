@@ -52,6 +52,50 @@ internal sealed class CompanionEventEngine : IDisposable
             EventEvaluationContext context = await _contextProvider(cancellationToken);
             EventPolicySettings settings = _settingsProvider().Normalize();
             _lastCheckAt = context.Now;
+
+            IReadOnlyList<CompanionEventRecord> queuedPresets = await _store.GetDuePendingAsync(
+                context.Now,
+                20,
+                cancellationToken);
+            foreach (CompanionEventRecord record in queuedPresets)
+            {
+                EventCandidate queuedCandidate = new(
+                    record.Type,
+                    record.Priority,
+                    record.TriggerReason,
+                    record.PayloadJson,
+                    record.DedupKey,
+                    record.CreatedAt,
+                    1,
+                    record.ScheduledFor);
+                EventPolicyDecision queuedDecision = await _policy.EvaluateAsync(
+                    queuedCandidate,
+                    context,
+                    settings,
+                    true,
+                    cancellationToken);
+                RecordDiagnostic(new(
+                    context.Now,
+                    record.Type,
+                    record.DedupKey,
+                    queuedDecision.Allowed,
+                    queuedDecision.Allowed
+                        ? "预设事件已到期并通过安全策略"
+                        : $"预设事件已到期，暂缓发送：{queuedDecision.Reason}"));
+                if (!queuedDecision.Allowed)
+                    continue;
+
+                bool queuedSent = await _dispatcher.DispatchAsync(record, cancellationToken);
+                RecordDiagnostic(new(
+                    DateTimeOffset.UtcNow,
+                    record.Type,
+                    record.DedupKey,
+                    queuedSent,
+                    queuedSent ? "预设事件已通过气泡与 Event Inbox 发送" : "预设内容生成被跳过或失败"));
+                if (queuedSent)
+                    return;
+            }
+
             IReadOnlyList<EventCandidate> candidates = _evaluator.Evaluate(context, settings);
             if (candidates.Count == 0)
                 RecordDiagnostic(new(context.Now, "none", "none", false, "当前没有符合基础条件的事件候选"));

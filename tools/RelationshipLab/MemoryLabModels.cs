@@ -48,7 +48,7 @@ internal sealed record MemoryLabItem(
         : Content;
     public string SourceDisplay => string.IsNullOrWhiteSpace(SourceContent)
         ? "原始对话已不可用（旧数据或手动移除）"
-        : $"{(SourceRole == "assistant" ? "流萤" : "用户")}：{SourceContent}";
+        : $"{(SourceRole == "assistant" ? "助手" : "用户")}：{SourceContent}";
 }
 
 internal sealed record MemoryLabSummary(

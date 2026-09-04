@@ -48,6 +48,8 @@ public partial class App : Application
         try
         {
             _window = new();
+            if (IsMinecraftBackgroundStartupRequested())
+                _window.RequestStartHidden();
             _trayWindow = new();
         }
         catch (Exception ex)
@@ -63,6 +65,13 @@ public partial class App : Application
         if (UserSettingsStore.Load().DebugMode)
             RestoreLive2dWindows();
         _window.Activate();
+    }
+
+
+    private static bool IsMinecraftBackgroundStartupRequested()
+    {
+        string? value = Environment.GetEnvironmentVariable("FIREFLY_START_HIDDEN");
+        return string.Equals(value, "true", StringComparison.OrdinalIgnoreCase) || value == "1";
     }
 
 

@@ -10,6 +10,7 @@ internal static class CompanionEventTypes
     public const string Milestone = "milestone";
     public const string MemoryCallback = "memory_callback";
     public const string Absence = "absence";
+    public const string Preset = "preset";
 }
 
 internal static class CompanionEventStatuses
@@ -28,7 +29,8 @@ internal sealed record EventCandidate(
     string PayloadJson,
     string DedupKey,
     DateTimeOffset CreatedAt,
-    double DispatchProbability = 1);
+    double DispatchProbability = 1,
+    DateTimeOffset? ScheduledFor = null);
 
 internal sealed record CompanionEventRecord(
     string Id,
@@ -50,6 +52,7 @@ internal sealed record CompanionEventRecord(
         CompanionEventTypes.Milestone => "里程碑",
         CompanionEventTypes.MemoryCallback => "记忆回顾",
         CompanionEventTypes.Absence => "重新问候",
+        CompanionEventTypes.Preset => "预设互动",
         _ => Type
     };
 

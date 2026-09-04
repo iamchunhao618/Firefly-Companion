@@ -1,4 +1,5 @@
 using Firefly.RelationshipLab;
+using Firefly.Companion.Events;
 using System.Text.Json;
 
 string root = Path.Combine(Path.GetTempPath(), "FireflyRelationshipLab", Guid.NewGuid().ToString("N"));
@@ -74,7 +75,73 @@ MemoryLabSummary final = await store.GetSummaryAsync(CancellationToken.None);
 Assert(final.EpisodicEvents == 0 && final.CurrentFacts == 1 && final.HistoricalFacts == 1,
     "Deleting one selected test event must not affect semantic current/history rows.");
 
-Console.WriteLine("Relationship & Memory Lab smoke passed: source, versioning, restore, event edit, reorganize and delete.");
+string configDirectory = Path.Combine(root, "config");
+Directory.CreateDirectory(configDirectory);
+string settingsPath = Path.Combine(configDirectory, "user-settings.json");
+await File.WriteAllTextAsync(settingsPath, """
+{
+  "activeCharacterId": "march7",
+  "scale": 0.75,
+  "enableProactiveEvents": false,
+  "proactiveMaxEventsPerDay": 1,
+  "proactiveMinimumIntervalHours": 6,
+  "proactiveQuietHoursStart": "22:30",
+  "proactiveQuietHoursEnd": "08:30",
+  "proactiveMemoryCallbackProbability": 0.2,
+  "proactiveAbsenceProbability": 0.1
+}
+""");
+LabSettingsStore settingsStore = new(root);
+Assert(settingsStore.ActiveCharacterId == "march7", "The Lab must follow the active character selection.");
+EventPolicySettings loadedPolicy = settingsStore.LoadEventPolicy();
+Assert(!loadedPolicy.Enabled && loadedPolicy.MaxEventsPerDay == 1 && loadedPolicy.MinimumIntervalHours == 6,
+    "The Lab must load the same proactive-event policy used by the companion.");
+settingsStore.SaveEventPolicy(new EventPolicySettings(true, 4, 3.5, new TimeOnly(0, 30), new TimeOnly(9, 15), 0.6, 0.4));
+using JsonDocument savedSettings = JsonDocument.Parse(await File.ReadAllTextAsync(settingsPath));
+JsonElement savedRoot = savedSettings.RootElement;
+Assert(savedRoot.GetProperty("activeCharacterId").GetString() == "march7" &&
+       Math.Abs(savedRoot.GetProperty("scale").GetDouble() - 0.75) < 0.001,
+    "Saving event settings must preserve unrelated user settings.");
+Assert(savedRoot.GetProperty("proactiveMaxEventsPerDay").GetInt32() == 4 &&
+       savedRoot.GetProperty("proactiveQuietHoursStart").GetString() == "00:30",
+    "The Lab must persist the active event policy in the companion's format.");
+
+GameCommentaryLabSettings initialGameSettings = settingsStore.LoadGameCommentarySettings();
+Assert(!initialGameSettings.CustomFrequencyEnabled && initialGameSettings.TargetIntervalSeconds == 30,
+    "The Lab must provide safe custom-commentary defaults for older settings files.");
+settingsStore.SaveGameCommentarySettings(new GameCommentaryLabSettings(true, 30, 20, 20, 0.42, true, true));
+using JsonDocument savedGameSettings = JsonDocument.Parse(await File.ReadAllTextAsync(settingsPath));
+JsonElement savedGameRoot = savedGameSettings.RootElement;
+Assert(savedGameRoot.GetProperty("gameCustomCommentaryFrequencyEnabled").GetBoolean() &&
+       savedGameRoot.GetProperty("gameCommentaryTargetIntervalSeconds").GetInt32() == 30 &&
+       Math.Abs(savedGameRoot.GetProperty("gameCommentaryMinimumScore").GetDouble() - 0.42) < 0.001 &&
+       savedGameRoot.GetProperty("gameExperimentalAlwaysRespond").GetBoolean() &&
+       savedGameRoot.GetProperty("gameExperimentalDisableStaleRejection").GetBoolean(),
+    "The Lab must persist the custom game-commentary policy in the companion's format.");
+Assert(savedGameRoot.GetProperty("activeCharacterId").GetString() == "march7" &&
+       savedGameRoot.GetProperty("proactiveMaxEventsPerDay").GetInt32() == 4,
+    "Saving game-commentary settings must preserve character and proactive-event settings.");
+
+YouTubeCommentaryLabSettings initialYouTubeSettings = settingsStore.LoadYouTubeCommentarySettings();
+Assert(initialYouTubeSettings.UseGameSettings && initialYouTubeSettings.CommentaryMode == "Normal",
+    "Older settings files must keep YouTube commentary following the game policy by default.");
+settingsStore.SaveYouTubeCommentarySettings(new YouTubeCommentaryLabSettings(
+    false, "Chatty", true, 30, 15, 20, 0.38, true));
+using JsonDocument savedYouTubeSettings = JsonDocument.Parse(await File.ReadAllTextAsync(settingsPath));
+JsonElement savedYouTubeRoot = savedYouTubeSettings.RootElement;
+Assert(!savedYouTubeRoot.GetProperty("youTubeUseGameCommentarySettings").GetBoolean() &&
+       savedYouTubeRoot.GetProperty("youTubeCommentaryMode").GetString() == "Chatty" &&
+       savedYouTubeRoot.GetProperty("youTubeCustomCommentaryFrequencyEnabled").GetBoolean() &&
+       savedYouTubeRoot.GetProperty("youTubeCommentaryTargetIntervalSeconds").GetInt32() == 30 &&
+       savedYouTubeRoot.GetProperty("youTubeCommentaryMinimumIntervalSeconds").GetInt32() == 15 &&
+       Math.Abs(savedYouTubeRoot.GetProperty("youTubeCommentaryMinimumScore").GetDouble() - 0.38) < 0.001 &&
+       savedYouTubeRoot.GetProperty("youTubeExperimentalAlwaysRespond").GetBoolean(),
+    "The Lab must persist the independent YouTube commentary policy in the companion's format.");
+Assert(savedYouTubeRoot.GetProperty("gameExperimentalDisableStaleRejection").GetBoolean() &&
+       savedYouTubeRoot.GetProperty("activeCharacterId").GetString() == "march7",
+    "Saving YouTube commentary settings must preserve game experiments and character selection.");
+
+Console.WriteLine("Relationship Lab smoke passed: memory administration plus profile-aware event, game, and YouTube commentary settings.");
 Console.WriteLine($"test database: {databasePath}");
 
 static void Assert(bool condition, string message)

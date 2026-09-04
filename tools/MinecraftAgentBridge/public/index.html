@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Minecraft AI 队友实验</title>
+  <style>
+    :root { color-scheme: dark; --bg:#10131a; --card:#1b202b; --card2:#232a37; --text:#eef2ff; --muted:#aab3c8; --accent:#72d5c2; --pink:#ef9fca; --warn:#f0c36a; --danger:#ff7b87; --line:#343d4d; }
+    * { box-sizing: border-box; }
+    body { margin:0; min-height:100vh; background:radial-gradient(circle at 10% 0,#24223d 0,transparent 34%),radial-gradient(circle at 90% 5%,#153d3d 0,transparent 31%),var(--bg); color:var(--text); font:15px/1.55 "Segoe UI","Microsoft YaHei",sans-serif; }
+    main { width:min(1060px,calc(100% - 30px)); margin:34px auto 60px; }
+    header { display:flex; align-items:flex-start; justify-content:space-between; gap:20px; margin-bottom:20px; }
+    h1 { font-size:30px; margin:0 0 6px; letter-spacing:.02em; }
+    h2 { font-size:18px; margin:0 0 16px; }
+    p { margin:5px 0; color:var(--muted); }
+    .pill { padding:8px 13px; border:1px solid var(--line); border-radius:999px; background:#171c25; white-space:nowrap; }
+    .pill.ready { color:var(--accent); border-color:#397c70; }
+    .pill.error { color:var(--danger); border-color:#7d3941; }
+    .grid { display:grid; grid-template-columns:1.05fr .95fr; gap:16px; }
+    .card { background:color-mix(in srgb,var(--card) 94%,transparent); border:1px solid var(--line); border-radius:16px; padding:20px; box-shadow:0 18px 50px #0004; }
+    .wide { grid-column:1/-1; }
+    .fields { display:grid; grid-template-columns:1fr 110px; gap:12px; }
+    label { display:block; color:var(--muted); font-size:13px; }
+    input,select { width:100%; margin-top:5px; padding:10px 11px; color:var(--text); background:#111722; border:1px solid var(--line); border-radius:9px; outline:none; }
+    input:focus,select:focus { border-color:var(--accent); }
+    button { padding:10px 15px; color:var(--text); background:var(--card2); border:1px solid #455064; border-radius:9px; cursor:pointer; font-weight:600; }
+    button:hover:not(:disabled) { border-color:var(--accent); transform:translateY(-1px); }
+    button:disabled { opacity:.42; cursor:not-allowed; }
+    button.primary { background:#21645b; border-color:#419887; }
+    button.danger { color:#ffdce0; border-color:#7d3941; }
+    .buttons { display:flex; flex-wrap:wrap; gap:9px; margin-top:16px; }
+    .notice { margin-top:14px; padding:11px 13px; border-radius:10px; background:#2a2519; color:#f2d694; border:1px solid #61532d; }
+    .auth { display:none; margin-top:14px; padding:13px; background:#172b35; border:1px solid #315c70; border-radius:10px; }
+    .auth strong { color:#8bdcff; font-size:20px; letter-spacing:.12em; }
+    .metrics { display:grid; grid-template-columns:repeat(2,1fr); gap:10px; }
+    .metric { padding:11px; border-radius:10px; background:#141923; border:1px solid #2c3442; }
+    .metric span { display:block; color:var(--muted); font-size:12px; }
+    .metric b { display:block; margin-top:4px; font-size:16px; overflow-wrap:anywhere; }
+    .player-list { display:flex; flex-direction:column; gap:8px; max-height:220px; overflow:auto; }
+    .player { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px; background:#151a23; border:1px solid #303847; border-radius:9px; cursor:pointer; }
+    .player.selected { border-color:var(--pink); background:#2b2030; }
+    .player small { color:var(--muted); }
+    .chat-row { display:grid; grid-template-columns:1fr auto; gap:9px; margin-top:14px; }
+    .chat-row input { margin:0; }
+    .events { height:245px; overflow:auto; padding:10px; background:#0e1219; border:1px solid #2c3442; border-radius:10px; font-family:"Cascadia Mono",Consolas,monospace; font-size:13px; }
+    .event { padding:4px 2px; border-bottom:1px solid #1e2530; overflow-wrap:anywhere; }
+    .event time { color:#758199; margin-right:9px; }
+    .event.error { color:var(--danger); }
+    .event.chat,.event.whisper { color:#aad9ff; }
+    footer { display:flex; justify-content:space-between; gap:16px; margin-top:16px; color:var(--muted); font-size:13px; }
+    a { color:#91d9ff; }
+    .skin-row { display:grid; grid-template-columns:minmax(220px,1fr) auto; gap:10px; align-items:end; }
+    .skin-help { margin-top:12px; padding:12px; border:1px solid #3b4860; border-radius:10px; background:#161c28; }
+    .task-grid { display:grid; grid-template-columns:2fr 90px 110px auto; gap:10px; align-items:end; }
+    .compact-list { min-height:74px; max-height:180px; overflow:auto; padding:9px; background:#10151e; border:1px solid #2c3442; border-radius:9px; color:var(--muted); }
+    .compact-list span { display:inline-block; margin:3px 6px 3px 0; padding:3px 7px; border-radius:7px; background:#222a37; color:var(--text); }
+    .compact-list .hostile { color:#ffc4ca; background:#45242a; }
+    .toggle-on { color:var(--accent); border-color:#397c70; }
+    @media(max-width:780px){ .grid{grid-template-columns:1fr}.wide{grid-column:auto}header{display:block}.pill{display:inline-block;margin-top:12px}.fields,.task-grid{grid-template-columns:1fr}.metrics{grid-template-columns:1fr 1fr} }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div><h1>⛏ Minecraft AI 队友</h1><p>受控 Green 技能：读取世界、采集、合成、装备、自动进食和仅限敌对生物的 PvE。</p></div>
+    <div id="statusPill" class="pill">未连接</div>
+  </header>
+
+  <div class="grid">
+    <section class="card">
+      <h2>连接到 Minecraft Java</h2>
+      <div class="fields">
+        <label>服务器地址<input id="host" value="127.0.0.1" autocomplete="off"></label>
+        <label>端口<input id="port" value="25565" inputmode="numeric"></label>
+        <label>角色名 / Microsoft 登录标识<input id="username" value="March7_AI" autocomplete="off"></label>
+        <label>登录方式<select id="auth"><option value="offline">本地局域网</option><option value="microsoft">Microsoft 正版账号</option></select></label>
+        <label>游戏版本（建议留空自动识别）<input id="version" placeholder="例如 1.21.11" autocomplete="off"></label>
+      </div>
+      <div class="buttons"><button id="connect" class="primary">进入世界</button><button id="disconnect" class="danger">断开</button></div>
+      <div class="notice">单人世界请选择“对局域网开放”，然后把聊天框显示的端口填在这里。本地模式不能进入开启正版验证的服务器。</div>
+      <div id="authPrompt" class="auth"><div>Microsoft 登录：打开 <a id="authLink" target="_blank" rel="noreferrer">验证页面</a>，输入设备码</div><strong id="authCode"></strong><p id="authMessage"></p></div>
+      <p id="lastError" style="color:var(--danger)"></p>
+    </section>
+
+    <section class="card">
+      <h2>角色状态</h2>
+      <div class="metrics">
+        <div class="metric"><span>角色</span><b id="botName">—</b></div>
+        <div class="metric"><span>版本</span><b id="botVersion">—</b></div>
+        <div class="metric"><span>生命 / 饱食</span><b id="health">—</b></div>
+        <div class="metric"><span>位置</span><b id="position">—</b></div>
+        <div class="metric"><span>维度</span><b id="dimension">—</b></div>
+        <div class="metric"><span>当前动作</span><b id="action">—</b></div>
+      </div>
+      <div class="chat-row"><input id="message" maxlength="200" placeholder="让角色在游戏里说一句话"><button id="say">发送</button></div>
+    </section>
+
+    <section class="card">
+      <h2>附近玩家</h2>
+      <div id="players" class="player-list"><p>进入世界后会显示附近玩家。</p></div>
+      <div class="buttons"><button id="follow">跟随所选玩家</button><button id="look">看向玩家</button><button id="stop" class="danger">立即停止</button></div>
+    </section>
+
+    <section class="card">
+      <h2>实时记录</h2>
+      <div id="events" class="events"></div>
+    </section>
+
+    <section class="card wide">
+      <h2>结构化世界状态</h2>
+      <div class="metrics">
+        <div class="metric"><span>手持物品</span><b id="heldItem">—</b></div>
+        <div class="metric"><span>时间 / 天气</span><b id="worldTime">—</b></div>
+        <div class="metric"><span>附近敌对生物</span><b id="hostileCount">—</b></div>
+        <div class="metric"><span>自动进食</span><b id="autoEatState">—</b></div>
+      </div>
+      <p>附近资源（16 格内，最多扫描 80 个候选）</p>
+      <div id="resources" class="compact-list">进入世界后显示。</div>
+      <p>附近实体（24 格内）</p>
+      <div id="entities" class="compact-list">进入世界后显示。</div>
+      <p>背包</p>
+      <div id="inventory" class="compact-list">进入世界后显示。</div>
+    </section>
+
+    <section class="card wide">
+      <h2>资源采集与基础合成</h2>
+      <div class="task-grid">
+        <label>采集方块<select id="collectBlock">
+          <option value="oak_log">橡木原木</option><option value="spruce_log">云杉原木</option><option value="birch_log">白桦原木</option>
+          <option value="stone">石头</option><option value="cobblestone">圆石</option><option value="coal_ore">煤矿</option>
+          <option value="iron_ore">铁矿</option><option value="copper_ore">铜矿</option><option value="gold_ore">金矿</option>
+          <option value="redstone_ore">红石矿</option><option value="lapis_ore">青金石矿</option><option value="diamond_ore">钻石矿</option>
+          <option value="nether_quartz_ore">下界石英</option><option value="ancient_debris">远古残骸</option>
+          <option value="sand">沙子</option><option value="dirt">泥土</option><option value="gravel">沙砾</option>
+        </select></label>
+        <label>数量<input id="collectCount" type="number" min="1" max="32" value="4"></label>
+        <label>搜索半径<input id="collectDistance" type="number" min="4" max="32" value="16"></label>
+        <button id="collect" class="primary">开始采集</button>
+      </div>
+      <div class="task-grid" style="margin-top:12px">
+        <label>合成物品<select id="craftItem">
+          <option value="oak_planks">橡木木板</option><option value="stick">木棍</option><option value="crafting_table">工作台</option>
+          <option value="torch">火把</option><option value="chest">箱子</option><option value="furnace">熔炉</option>
+          <option value="wooden_pickaxe">木镐</option><option value="stone_pickaxe">石镐</option><option value="iron_pickaxe">铁镐</option>
+          <option value="wooden_axe">木斧</option><option value="stone_axe">石斧</option><option value="iron_axe">铁斧</option>
+          <option value="wooden_sword">木剑</option><option value="stone_sword">石剑</option><option value="iron_sword">铁剑</option><option value="shield">盾牌</option>
+        </select></label>
+        <label>数量<input id="craftCount" type="number" min="1" max="16" value="1"></label>
+        <span></span>
+        <button id="craft" class="primary">开始合成</button>
+      </div>
+      <div class="buttons"><button id="equip">穿戴最佳装备</button></div>
+      <div class="notice">采集只处理白名单资源，最多 32 个、32 格；不会拆箱子、建筑功能方块或沿途乱挖。合成只使用已有材料。</div>
+    </section>
+
+    <section class="card wide">
+      <h2>生存与 PvE</h2>
+      <div class="buttons">
+        <button id="autoEat">自动进食</button>
+        <button id="attackHostile">攻击最近敌怪</button>
+        <button id="guard" class="primary">护卫所选玩家</button>
+        <button id="combatStop" class="danger">立即停止全部任务</button>
+      </div>
+      <div class="notice">PvE 只识别固定敌对生物白名单，永远不会主动攻击玩家、村民、宠物、盔甲架或命名实体；生命值 ≤ 6 时拒绝开战或撤退，单次主动战斗最多 30 秒。</div>
+    </section>
+
+    <section class="card wide">
+      <h2>离线角色皮肤（客户端本地显示）</h2>
+      <div class="skin-row">
+        <label>选择 64×64 PNG 皮肤<input id="skinFile" type="file" accept="image/png"></label>
+        <button id="installSkin" class="primary">为当前角色安装皮肤</button>
+      </div>
+      <div id="skinStatus" class="skin-help">正在检查标准 Minecraft 目录和 CustomSkinLoader…</div>
+      <p>Vanilla 离线服务器不能由 Mineflayer 单方面广播自定义皮肤。此按钮会把 PNG 校验后复制为 <code>CustomSkinLoader/LocalSkin/skins/&lt;角色名&gt;.png</code>；需要你的客户端安装 <a href="https://github.com/xfl03/MCCustomSkinLoader/releases" target="_blank" rel="noreferrer">CustomSkinLoader 官方版本</a>，然后重新进入世界。其他真人玩家也要安装相同模组和文件才看得到。</p>
+      <p>现成候选：<a href="https://www.minecraftskins.com/skin/21653486/march-7th-honkai--star-rail/" target="_blank" rel="noreferrer">三月七（Skindex，Slim）</a> · <a href="https://littleskin.cn/skinlib/show/584524" target="_blank" rel="noreferrer">流萤（作者公开免费分享的 LittleSkin 页面）</a>。请在来源页面下载 PNG，本项目不会重新分发作者文件。</p>
+    </section>
+  </div>
+
+  <footer><span>本工具只监听 127.0.0.1，API 需要本次随机令牌；不会让模型执行代码。</span><button id="shutdown" class="danger">关闭实验服务</button></footer>
+</main>
+<script>
+  'use strict'
+  const token = '__BRIDGE_TOKEN__'
+  const $ = id => document.getElementById(id)
+  let state = null
+  let selectedPlayer = ''
+  let polling = false
+  let lastSkinUsername = ''
+
+  async function api(path, method = 'GET', body) {
+    const response = await fetch(path, { method, headers: { 'X-Bridge-Token': token, ...(body ? {'Content-Type':'application/json'} : {}) }, body: body ? JSON.stringify(body) : undefined })
+    const data = await response.json().catch(() => ({ ok:false, error:'服务返回了无法读取的内容。' }))
+    if (!response.ok || !data.ok) throw new Error(data.error || `请求失败：${response.status}`)
+    return data
+  }
+
+  async function refresh() {
+    if (polling) return
+    polling = true
+    try { state = (await api('/api/state')).state; render() } catch (error) { showClientError(error) } finally { polling = false }
+  }
+
+  function render() {
+    const ready = state?.connected === true
+    const busy = ['connecting','login'].includes(state?.status)
+    const labels = { idle:'未连接', connecting:'正在连接', login:'登录成功，等待进入世界', ready:'已进入世界', disconnected:'已断开', error:'连接异常' }
+    $('statusPill').textContent = labels[state?.status] || state?.status || '未连接'
+    $('statusPill').className = `pill ${ready ? 'ready' : state?.status === 'error' ? 'error' : ''}`
+    $('connect').disabled = ready || busy
+    $('disconnect').disabled = !ready && !busy && state?.status !== 'error'
+    const taskRunning = Boolean(state?.currentAction)
+    for (const id of ['say','follow','look','collect','craft','equip','attackHostile','guard','autoEat']) $(id).disabled = !ready || taskRunning
+    for (const id of ['stop','combatStop']) $(id).disabled = !ready
+    const bot = state?.bot
+    $('botName').textContent = bot?.username || '—'
+    $('botVersion').textContent = bot?.version || state?.connection?.version || '—'
+    $('health').textContent = bot ? `${bot.health ?? '?'} / ${bot.food ?? '?'}` : '—'
+    $('position').textContent = bot?.position ? `${bot.position.x}, ${bot.position.y}, ${bot.position.z}` : '—'
+    $('dimension').textContent = bot?.dimension || '—'
+    $('action').textContent = describeAction(state?.currentAction, bot)
+    $('lastError').textContent = state?.lastError || ''
+    const auth = state?.authPrompt
+    $('authPrompt').style.display = auth ? 'block' : 'none'
+    if (auth) { $('authLink').href = auth.verificationUri; $('authLink').textContent = auth.verificationUri; $('authCode').textContent = auth.userCode; $('authMessage').textContent = auth.message }
+    renderPlayers(state?.nearbyPlayers || [])
+    renderEvents(state?.events || [])
+    renderWorld(state?.world, state?.inventory || [])
+    const skinUsername = bot?.username || $('username').value.trim()
+    if (skinUsername && skinUsername !== lastSkinUsername) { lastSkinUsername = skinUsername; refreshSkinStatus(skinUsername) }
+  }
+
+  function describeAction(action, bot) {
+    if (!action) return bot?.isMoving ? '移动中' : '空闲'
+    const labels={follow:'跟随',collect:'采集',craft:'合成',equip_best:'整理装备',attack_hostile:'PvE',guard:'护卫'}
+    const detail=action.player||action.block||action.item||action.mob||action.target||''
+    return `${labels[action.type]||action.type}${detail?' '+detail:''}${action.phase?' · '+action.phase:''}`
+  }
+
+  function renderWorld(world, inventory) {
+    $('heldItem').textContent=world?.heldItem ? `${world.heldItem.displayName} ×${world.heldItem.count}` : '空手'
+    $('worldTime').textContent=world?.time ? `第 ${world.time.day??'?'} 天 · ${world.time.isDay?'白天':'夜晚'} · ${world.raining?'下雨':'晴'}` : '—'
+    $('hostileCount').textContent=world ? String(world.nearbyHostiles?.length||0) : '—'
+    $('autoEatState').textContent=world ? `${world.autoEatEnabled?'开启':'关闭'}${world.isEating?' · 正在进食':''}` : '—'
+    $('autoEat').textContent=world?.autoEatEnabled ? '关闭自动进食' : '开启自动进食'
+    $('autoEat').classList.toggle('toggle-on',Boolean(world?.autoEatEnabled))
+    renderChips('resources',(world?.nearbyResources||[]).map(item=>({text:`${item.name} ×${item.count}`})))
+    renderChips('entities',(world?.nearbyEntities||[]).map(item=>({text:`${item.displayName||item.name} · ${item.distance}格`,hostile:item.hostile})))
+    renderChips('inventory',inventory.map(item=>({text:`${item.name} ×${item.count}`})))
+  }
+
+  function renderChips(id, items) {
+    const host=$(id); host.replaceChildren()
+    if(!items.length){host.textContent='没有发现。';return}
+    for(const item of items){const chip=document.createElement('span');chip.textContent=item.text;if(item.hostile)chip.className='hostile';host.append(chip)}
+  }
+
+  function renderPlayers(players) {
+    const host = $('players')
+    const visible = players.filter(player => player.visible)
+    if (!visible.some(player => player.username === selectedPlayer)) selectedPlayer = visible[0]?.username || ''
+    host.replaceChildren()
+    if (!visible.length) { const p=document.createElement('p'); p.textContent='当前没有可见玩家。请让你的角色靠近 AI。'; host.append(p); return }
+    for (const player of visible) {
+      const row=document.createElement('div'); row.className=`player ${player.username===selectedPlayer?'selected':''}`
+      const name=document.createElement('b'); name.textContent=player.username
+      const detail=document.createElement('small'); detail.textContent=player.distance == null ? '距离未知' : `${player.distance} 格`
+      row.append(name,detail); row.onclick=()=>{ selectedPlayer=player.username; renderPlayers(players) }; host.append(row)
+    }
+  }
+
+  function renderEvents(events) {
+    const host=$('events'); const atBottom=host.scrollHeight-host.scrollTop-host.clientHeight<35; host.replaceChildren()
+    for (const item of events) { const row=document.createElement('div'); row.className=`event ${item.type}`; const time=document.createElement('time'); time.textContent=new Date(item.at).toLocaleTimeString(); const text=document.createElement('span'); text.textContent=item.message; row.append(time,text); host.append(row) }
+    if (atBottom) host.scrollTop=host.scrollHeight
+  }
+
+  async function run(work) { try { await work(); await refresh() } catch(error) { showClientError(error) } }
+  function showClientError(error) { $('lastError').textContent=error?.message || String(error) }
+
+  async function refreshSkinStatus(username) {
+    try {
+      const result=await api(`/api/skin/status?username=${encodeURIComponent(username)}`); const skin=result.skin
+      $('skinStatus').textContent=`角色：${skin.username} · PNG：${skin.skinInstalled?'已复制':'尚未设置'} · CustomSkinLoader：${skin.modDetected?'已检测到':'未在标准 mods 目录检测到'} · 目录：${skin.installedPath}`
+    } catch(error) { $('skinStatus').textContent=error.message }
+  }
+
+  $('connect').onclick=()=>run(async()=>{ await api('/api/connect','POST',{host:$('host').value,port:Number($('port').value),username:$('username').value,auth:$('auth').value,version:$('version').value}) })
+  $('disconnect').onclick=()=>run(()=>api('/api/disconnect','POST',{}))
+  $('say').onclick=()=>run(async()=>{ await api('/api/action','POST',{type:'say',message:$('message').value}); $('message').value='' })
+  $('message').onkeydown=event=>{ if(event.key==='Enter') $('say').click() }
+  $('follow').onclick=()=>run(()=>api('/api/action','POST',{type:'follow',player:selectedPlayer,range:3}))
+  $('look').onclick=()=>run(()=>api('/api/action','POST',{type:'look_at',player:selectedPlayer}))
+  $('stop').onclick=()=>run(()=>api('/api/action','POST',{type:'stop'}))
+  $('collect').onclick=()=>run(()=>api('/api/action','POST',{type:'collect',block:$('collectBlock').value,count:Number($('collectCount').value),maxDistance:Number($('collectDistance').value)}))
+  $('craft').onclick=()=>run(()=>api('/api/action','POST',{type:'craft',item:$('craftItem').value,count:Number($('craftCount').value)}))
+  $('equip').onclick=()=>run(()=>api('/api/action','POST',{type:'equip_best'}))
+  $('autoEat').onclick=()=>run(()=>api('/api/action','POST',{type:'set_auto_eat',enabled:!(state?.world?.autoEatEnabled)}))
+  $('attackHostile').onclick=()=>run(()=>api('/api/action','POST',{type:'attack_hostile',radius:12}))
+  $('guard').onclick=()=>run(()=>api('/api/action','POST',{type:'guard',player:selectedPlayer,radius:12}))
+  $('combatStop').onclick=()=>run(()=>api('/api/action','POST',{type:'stop'}))
+  $('installSkin').onclick=()=>run(async()=>{
+    const file=$('skinFile').files?.[0]; if(!file) throw new Error('请先选择一个 64×64 PNG。'); if(file.size>128*1024) throw new Error('皮肤 PNG 必须小于 128 KB。')
+    const pngBase64=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error('无法读取皮肤文件。'));reader.readAsDataURL(file)})
+    const username=state?.bot?.username||$('username').value.trim(); const result=await api('/api/skin','POST',{username,pngBase64}); const skin=result.skin
+    $('skinStatus').textContent=`已安装 ${skin.width}×${skin.height} 皮肤：${skin.installedPath}。${skin.modDetected?'请断开并重新进入世界刷新。':'尚未检测到 CustomSkinLoader；安装模组后重新进世界。'}`
+  })
+  $('shutdown').onclick=async()=>{ if(!confirm('确定断开 Minecraft 并关闭实验服务吗？'))return; try{await api('/api/shutdown','POST',{})}finally{document.body.innerHTML='<main><section class="card"><h1>实验服务已关闭</h1><p>可以关闭这个页面了。</p></section></main>'} }
+  refresh(); setInterval(refresh,1000)
+</script>
+</body>
+</html>

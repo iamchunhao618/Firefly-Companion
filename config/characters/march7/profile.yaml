@@ -1,0 +1,21 @@
+# This profile only points to local, Git-ignored resources. It does not grant
+# permission to use or redistribute any March 7th model, voice, or audio asset.
+id: march7
+display_name: 三月七
+character_config: config/characters/march7/character.yaml
+avatar_directory: .runtime/characters/march7/avatar
+avatar_model_name: march7-local
+emotion_map: .runtime/characters/march7/avatar/emotion_map.yaml
+# Share the companion's existing preference, relationship, event, and memory
+# data with Firefly. The March 7th persona has guardrails for this shared context.
+memory_database: data/firefly-memory.sqlite3
+gpt_sovits_config: .runtime/characters/march7/voice/gpt-sovits.yaml
+gpt_sovits_url: http://127.0.0.1:9881
+# Keep the original full-length recording for voice quality. March 7th uses
+# reference-free semantic conditioning below so these words are not treated as
+# a sentence for the model to continue.
+gpt_sovits_ref_audio: March-7th-GPT-SoVITs/参考音频/说话-名字是我自己取的，大家也叫我三月、小三月…你呢？你想叫我什么？.wav
+gpt_sovits_prompt_text: 名字是我自己取的，大家也叫我三月、小三月…你呢？你想叫我什么？
+gpt_sovits_prompt_lang: zh
+gpt_sovits_ref_free: true
+gpt_sovits_seed: 12345

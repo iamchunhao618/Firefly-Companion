@@ -1,4 +1,5 @@
 using Firefly.Localization;
+using Firefly.Companion;
 using Microsoft.UI;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
@@ -51,10 +52,11 @@ public sealed partial class Live2dWindow : Window
         this.Closed += Live2dWindow_Closed;
         AppWindow.Changed += AppWindow_Changed;
         live2dPanel.RegisterPropertyChangedCallback(UIElement.OpacityProperty, OnOpacityChanged);
-        string file = Path.Combine(AppContext.BaseDirectory, "model", "FileReferences_Moc_0.model3.json");
+        CompanionSettings settings = CompanionSettings.Load(UserSettingsStore.Load().ActiveCharacterId);
+        string file = Path.Combine(settings.AvatarDirectory, settings.AvatarModelName + ".model3.json");
         if (File.Exists(file))
         {
-            live2dPanel.LoadModel(Path.Combine(AppContext.BaseDirectory, "model"), "FileReferences_Moc_0");
+            live2dPanel.LoadModel(settings.AvatarDirectory, settings.AvatarModelName);
         }
     }
 

@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="System.Drawing.Common" Version="10.0.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\GameCaptureProbe\Core\FrameAnalysis.cs" Link="Core\FrameAnalysis.cs" />
+    <Compile Include="..\GameCaptureProbe\Core\FrameAnalyzer.cs" Link="Core\FrameAnalyzer.cs" />
+    <Compile Include="..\GameCaptureProbe\Core\AdaptiveSampler.cs" Link="Core\AdaptiveSampler.cs" />
+    <Compile Include="..\GameCaptureProbe\Core\TemporalFrameBuffer.cs" Link="Core\TemporalFrameBuffer.cs" />
+    <Compile Include="..\GameCaptureProbe\Observer\GameObservation.cs" Link="Observer\GameObservation.cs" />
+    <Compile Include="..\GameCaptureProbe\Observer\GameSessionStateReducer.cs" Link="Observer\GameSessionStateReducer.cs" />
+    <Compile Include="..\GameCaptureProbe\Observer\TemporalContactSheetBuilder.cs" Link="Observer\TemporalContactSheetBuilder.cs" />
+    <Compile Include="..\GameCaptureProbe\Observer\GameObserverClient.cs" Link="Observer\GameObserverClient.cs" />
+  </ItemGroup>
+</Project>

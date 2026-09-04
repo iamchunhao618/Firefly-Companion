@@ -7,6 +7,8 @@ namespace Firefly;
 
 internal sealed class UserSettings
 {
+    public string ActiveCharacterId { get; set; } = "firefly";
+
     public bool PetMode { get; set; } = true;
 
     public bool AlwaysOnTop { get; set; } = true;
@@ -49,12 +51,53 @@ internal sealed class UserSettings
 
     public double ProactiveAbsenceProbability { get; set; } = 0.18;
 
+    public string GameCommentaryMode { get; set; } = "Normal";
+
+    public bool GameCustomCommentaryFrequencyEnabled { get; set; }
+
+    public int GameCommentaryTargetIntervalSeconds { get; set; } = 30;
+
+    public int GameCommentaryMinimumIntervalSeconds { get; set; } = 20;
+
+    public int GameCommentaryMaximumPerTenMinutes { get; set; } = 20;
+
+    public double GameCommentaryMinimumScore { get; set; } = 0.42;
+
+    public bool GameExperimentalAlwaysRespond { get; set; }
+
+    public bool GameExperimentalDisableStaleRejection { get; set; }
+
+    public bool GameBlockSpoilers { get; set; } = true;
+
+    public bool GameBlockBackseatGaming { get; set; } = true;
+
+    public bool YouTubeUseGameCommentarySettings { get; set; } = true;
+
+    public string YouTubeCommentaryMode { get; set; } = "Normal";
+
+    public bool YouTubeCustomCommentaryFrequencyEnabled { get; set; }
+
+    public int YouTubeCommentaryTargetIntervalSeconds { get; set; } = 30;
+
+    public int YouTubeCommentaryMinimumIntervalSeconds { get; set; } = 20;
+
+    public int YouTubeCommentaryMaximumPerTenMinutes { get; set; } = 20;
+
+    public double YouTubeCommentaryMinimumScore { get; set; } = 0.42;
+
+    public bool YouTubeExperimentalAlwaysRespond { get; set; }
+
+    public bool MinecraftChatIntegrationEnabled { get; set; } = true;
+
     public int? PetWindowX { get; set; }
 
     public int? PetWindowY { get; set; }
 
     public void Normalize()
     {
+        ActiveCharacterId = string.IsNullOrWhiteSpace(ActiveCharacterId)
+            ? "firefly"
+            : ActiveCharacterId.Trim().ToLowerInvariant();
         Scale = Math.Clamp(Scale, 0.35, 2.0);
         Opacity = Math.Clamp(Opacity, 0.0, 1.0);
         BubbleDurationSeconds = Math.Clamp(BubbleDurationSeconds, 2, 30);
@@ -69,10 +112,33 @@ internal sealed class UserSettings
         ProactiveQuietHoursEnd = NormalizeTime(ProactiveQuietHoursEnd, "08:00");
         ProactiveMemoryCallbackProbability = Math.Clamp(ProactiveMemoryCallbackProbability, 0, 1);
         ProactiveAbsenceProbability = Math.Clamp(ProactiveAbsenceProbability, 0, 1);
+        GameCommentaryMode = NormalizeGameCommentaryMode(GameCommentaryMode);
+        GameCommentaryTargetIntervalSeconds = Math.Clamp(GameCommentaryTargetIntervalSeconds, 10, 600);
+        GameCommentaryMinimumIntervalSeconds = Math.Clamp(
+            GameCommentaryMinimumIntervalSeconds,
+            5,
+            GameCommentaryTargetIntervalSeconds);
+        GameCommentaryMaximumPerTenMinutes = Math.Clamp(GameCommentaryMaximumPerTenMinutes, 1, 60);
+        GameCommentaryMinimumScore = Math.Clamp(GameCommentaryMinimumScore, 0.20, 0.90);
+        YouTubeCommentaryMode = NormalizeGameCommentaryMode(YouTubeCommentaryMode);
+        YouTubeCommentaryTargetIntervalSeconds = Math.Clamp(YouTubeCommentaryTargetIntervalSeconds, 10, 600);
+        YouTubeCommentaryMinimumIntervalSeconds = Math.Clamp(
+            YouTubeCommentaryMinimumIntervalSeconds,
+            5,
+            YouTubeCommentaryTargetIntervalSeconds);
+        YouTubeCommentaryMaximumPerTenMinutes = Math.Clamp(YouTubeCommentaryMaximumPerTenMinutes, 1, 60);
+        YouTubeCommentaryMinimumScore = Math.Clamp(YouTubeCommentaryMinimumScore, 0.20, 0.90);
     }
 
     private static string NormalizeTime(string? value, string fallback) =>
         TimeOnly.TryParse(value, out TimeOnly parsed) ? parsed.ToString("HH:mm") : fallback;
+
+    private static string NormalizeGameCommentaryMode(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "quiet" => "Quiet",
+        "chatty" => "Chatty",
+        _ => "Normal",
+    };
 }
 
 internal static class BubblePositions

@@ -76,7 +76,10 @@ internal sealed class GptSovitsClient : IDisposable
             text,
             text_lang = "zh",
             ref_audio_path = _settings.GptSovitsRefAudio,
-            prompt_text = _settings.GptSovitsPromptText,
+            // In reference-free mode the complete recording still supplies the
+            // voice timbre, but its transcript is not fed to the semantic model
+            // as a sentence to continue.
+            prompt_text = _settings.GptSovitsRefFree ? string.Empty : _settings.GptSovitsPromptText,
             prompt_lang = _settings.GptSovitsPromptLang,
             text_split_method = "cut5",
             batch_size = 1,
@@ -84,7 +87,7 @@ internal sealed class GptSovitsClient : IDisposable
             parallel_infer = true,
             media_type = "wav",
             streaming_mode = _settings.TtsStreamingMode,
-            seed = 12345
+            seed = _settings.GptSovitsSeed
         };
 
         using HttpRequestMessage request = new(HttpMethod.Post, _ttsUri)
@@ -209,7 +212,7 @@ internal sealed class GptSovitsClient : IDisposable
             text,
             text_lang = "zh",
             ref_audio_path = _settings.GptSovitsRefAudio,
-            prompt_text = _settings.GptSovitsPromptText,
+            prompt_text = _settings.GptSovitsRefFree ? string.Empty : _settings.GptSovitsPromptText,
             prompt_lang = _settings.GptSovitsPromptLang,
             text_split_method = "cut5",
             batch_size = 1,
@@ -217,7 +220,7 @@ internal sealed class GptSovitsClient : IDisposable
             parallel_infer = true,
             media_type = "wav",
             streaming_mode = _settings.TtsStreamingMode,
-            seed = 12345
+            seed = _settings.GptSovitsSeed
         };
 
         try

@@ -54,11 +54,17 @@ Then double-click `启动Firefly Companion.bat`. The launcher checks local speec
 - Hover the character to reveal the compact toolbar.
 - Right-click for chat, voice, vision, history, memory, and settings.
 - Hold `F2` to speak; release to send.
-- Use `launch_relationship_lab.bat` for the separate Relationship, Memory, and Event Lab.
+- Use `launch_relationship_lab.bat` for the separate Relationship, Memory, and Event Lab. It selects the active character profile by default and can save long-term memories, relationship values, and the companion's proactive-event policy.
 
 ## Privacy boundaries
 
 Credentials stay in the ignored `.env` file. Memory, relationship state, and events are stored in local SQLite. Images are not retained by default. Search, weather, and calendar tools require explicit permission, and their output is treated as untrusted, turn-scoped context. The app does not continuously record audio, monitor the screen, or perform unrestricted background networking.
+
+## Character profiles and local assets
+
+Firefly is the default character. The **Current character** setting is applied on the next launch; `ACTIVE_CHARACTER` in `.env` takes precedence when an explicit startup selection is needed. A profile points the persona, Live2D model, emotion map, TTS reference details, and long-term-memory database to local paths. Whether characters share relationship, event, or long-term-memory state is determined by each profile's `memory_database` setting; the checked-in March 7th profile intentionally shares the established Firefly data.
+
+Third-party character assets belong only in the Git-ignored `.runtime/characters/<character-id>/` directory. The March 7th profile reserves `.runtime/characters/march7/avatar/` and `.runtime/characters/march7/voice/`; obtain any resources directly from their author under terms that permit your local use, then fill in the actual `model3.json` basename. Copy `config/characters/march7/emotion_map.example.yaml` to `.runtime/characters/march7/avatar/emotion_map.yaml` and map its real expression and motion names there. Never commit models, textures, motions, voice weights, reference audio, or local SQLite databases, and never package them in a release.
 
 ## Release status
 

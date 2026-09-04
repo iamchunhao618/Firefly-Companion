@@ -1,0 +1,31 @@
+# Copy this file to .runtime/characters/march7/avatar/emotion_map.yaml only
+# after inspecting the locally obtained model3.json and its expression/motion
+# names. Do not assume this placeholder is compatible with a particular
+# fan-made Live2D model.
+neutral:
+  expression_id: REPLACE_WITH_NEUTRAL_EXPRESSION_ID
+  hold_ms: 350
+happy:
+  expression_id: REPLACE_WITH_HAPPY_EXPRESSION_ID
+  hold_ms: 850
+excited:
+  expression_id: REPLACE_WITH_EXCITED_EXPRESSION_ID
+  hold_ms: 1000
+sad:
+  expression_id: REPLACE_WITH_SAD_EXPRESSION_ID
+  hold_ms: 1100
+concerned:
+  expression_id: REPLACE_WITH_CONCERNED_EXPRESSION_ID
+  hold_ms: 950
+annoyed:
+  expression_id: REPLACE_WITH_ANNOYED_EXPRESSION_ID
+  hold_ms: 900
+confused:
+  expression_id: REPLACE_WITH_CONFUSED_EXPRESSION_ID
+  hold_ms: 850
+embarrassed:
+  expression_id: REPLACE_WITH_EMBARRASSED_EXPRESSION_ID
+  hold_ms: 800
+surprised:
+  expression_id: REPLACE_WITH_SURPRISED_EXPRESSION_ID
+  hold_ms: 700
