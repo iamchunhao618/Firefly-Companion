@@ -40,6 +40,14 @@ if (Test-BridgeReady) {
 }
 
 New-Item -ItemType Directory -Force -Path $runtimeRoot, $logsRoot | Out-Null
+$staleControl = Join-Path $runtimeRoot "control.json"
+$stalePid = Join-Path $runtimeRoot "bridge.pid"
+if (Test-Path -LiteralPath $staleControl) {
+    Remove-Item -LiteralPath $staleControl -Force
+}
+if (Test-Path -LiteralPath $stalePid) {
+    Remove-Item -LiteralPath $stalePid -Force
+}
 $packageLock = Join-Path $bridgeRoot "package-lock.json"
 $packageManifest = Join-Path $bridgeRoot "package.json"
 $mineflayerModule = Join-Path $bridgeRoot "node_modules\mineflayer\package.json"

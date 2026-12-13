@@ -1,41 +1,17 @@
 using Firefly.Companion;
 using Firefly.Companion.Voice;
 
-if (args.Length != 1)
-    throw new ArgumentException("Pass the path to a short local WAV fixture.");
+if (args.Length is < 1 or > 2)
+    throw new ArgumentException("Pass the path to a short local WAV fixture, and optionally a /transcribe base URL.");
 
 byte[] wav = await File.ReadAllBytesAsync(args[0]);
-var settings = new CompanionSettings
+// Use the real settings loader (profile + .env precedence) and only point the
+// client at the requested local STT endpoint (Whisper by default, or SenseVoice).
+var settings = CompanionSettings.Load("firefly") with
 {
-    FastLlmBaseUrl = "",
-    FastLlmApiKey = "",
-    FastLlmModel = "",
-    AdvancedLlmBaseUrl = "",
-    AdvancedLlmApiKey = "",
-    AdvancedLlmModel = "",
-    GptSovitsUrl = "http://127.0.0.1:9880",
-    GptSovitsRefAudio = "",
-    GptSovitsPromptText = "",
-    GptSovitsPromptLang = "zh",
-    CharacterConfigPath = "",
-    AudioOutputDirectory = "",
-    LongTermMemoryDatabasePath = "",
-    MemoryEmbeddingBaseUrl = "",
-    MemoryEmbeddingApiKey = "",
-    MemoryEmbeddingModel = "",
-    EmotionMapPath = "",
-    WhisperUrl = "http://127.0.0.1:10300",
+    WhisperUrl = args.Length == 2 ? args[1] : "http://127.0.0.1:10300",
     WhisperLanguage = "zh",
-    HistoryMessageLimit = 30,
-    MemoryWriteIntervalTurns = 3,
-    MemoryRetrievalLimit = 6,
-    MemoryEmbeddingTimeoutSeconds = 5,
-    AvatarLlmPlannerEnabled = false,
-    VoiceInputEnabled = true,
-    WhisperMinimumRecordingMilliseconds = 350,
     WhisperTimeoutSeconds = 90,
-    TtsStreamingMode = 1,
-    Temperature = 0.8
 };
 
 using var client = new WhisperClient(settings);

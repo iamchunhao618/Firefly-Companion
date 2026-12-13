@@ -8,6 +8,7 @@
   <ItemGroup>
     <Compile Include="..\..\Firefly\Companion\Minecraft\MinecraftAgentClient.cs" Link="MinecraftAgentClient.cs" />
     <Compile Include="..\..\Firefly\Companion\Minecraft\MinecraftCommandPlanner.cs" Link="MinecraftCommandPlanner.cs" />
+    <Compile Include="..\..\Firefly\Companion\Minecraft\MinecraftFastGoalParser.cs" Link="MinecraftFastGoalParser.cs" />
     <Compile Include="..\..\Firefly\Companion\LLM\ILLMProvider.cs" Link="ILLMProvider.cs" />
   </ItemGroup>
 </Project>

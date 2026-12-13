@@ -11,6 +11,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.10" />
     <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="2.1.13" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.31.1" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\..\Firefly\Companion\Characters\CharacterProfile.cs" Link="Characters\CharacterProfile.cs" />
@@ -21,10 +22,17 @@
     <Compile Include="..\..\Firefly\Companion\Memory\HashEmbeddingProvider.cs" Link="Memory\HashEmbeddingProvider.cs" />
     <Compile Include="..\..\Firefly\Companion\Memory\MemoryModels.cs" Link="Memory\MemoryModels.cs" />
     <Compile Include="..\..\Firefly\Companion\Memory\MemoryCanonicalizer.cs" Link="Memory\MemoryCanonicalizer.cs" />
+    <Compile Include="..\..\Firefly\Companion\Memory\V4\MemoryGraphModels.cs" Link="Memory\V4\MemoryGraphModels.cs" />
+    <Compile Include="..\..\Firefly\Companion\Memory\V4\MemoryGraphStore.cs" Link="Memory\V4\MemoryGraphStore.cs" />
+    <Compile Include="..\..\Firefly\Companion\Memory\V4\BertWordPieceTokenizer.cs" Link="Memory\V4\BertWordPieceTokenizer.cs" />
+    <Compile Include="..\..\Firefly\Companion\Memory\V4\OnnxEmbeddingProvider.cs" Link="Memory\V4\OnnxEmbeddingProvider.cs" />
+    <Compile Include="..\..\Firefly\Companion\Affect\AffectModels.cs" Link="Affect\AffectModels.cs" />
+    <Compile Include="..\..\Firefly\Companion\Affect\AffectStore.cs" Link="Affect\AffectStore.cs" />
+    <Compile Include="..\..\Firefly\Companion\Affect\AffectEngine.cs" Link="Affect\AffectEngine.cs" />
     <Compile Include="..\..\Firefly\Companion\Events\EventModels.cs" Link="Events\EventModels.cs" />
     <Compile Include="..\..\Firefly\Companion\Events\EventPresets.cs" Link="Events\EventPresets.cs" />
     <Compile Include="..\..\Firefly\Companion\Events\EventStore.cs" Link="Events\EventStore.cs" />
-    <Compile Include="..\..\Firefly\Companion\Events\EventEvaluator.cs" Link="Events\EventEvaluator.cs" />
-    <Compile Include="..\..\Firefly\Companion\Events\EventPolicy.cs" Link="Events\EventPolicy.cs" />
+    <Compile Include="..\..\Firefly\Companion\LLM\ILLMProvider.cs" Link="LLM\ILLMProvider.cs" />
+    <Compile Include="..\..\Firefly\Companion\Proactive\*.cs" Link="Proactive\%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

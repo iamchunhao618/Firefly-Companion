@@ -62,11 +62,26 @@
 <body>
 <main>
   <header>
-    <div><h1>⛏ Minecraft AI 队友</h1><p>受控 Green 技能：读取世界、采集、合成、装备、自动进食和仅限敌对生物的 PvE。</p></div>
+    <div><h1>⛏ Minecraft AI 队友</h1><p>采集、合成、放置、交付与 PvE；支持标准模式和 Developer Mode。</p></div>
     <div id="statusPill" class="pill">未连接</div>
   </header>
 
   <div class="grid">
+    <section class="card wide">
+      <h2>执行模式</h2>
+      <button id="developerMode">正在读取模式…</button>
+      <p id="modeDescription"></p>
+      <p>切换模式会停止当前任务。Developer Mode 允许沿途挖路、搭路，取消低血量、装备和敌人数目的开战限制；开启后新命令可替换当前任务。停止、超时和结果校验仍保留。桥接服务重启后恢复标准模式。</p>
+      <div id="developerTools" hidden>
+        <div class="task-grid" style="margin-top:12px">
+          <label>物品技术名<input id="developerItem" value="dirt" placeholder="例如 dirt / wooden_axe"></label>
+          <label>数量<input id="developerCount" type="number" min="1" max="64" value="1"></label>
+          <button id="giveItem">交给所选玩家</button>
+          <button id="placeBlock">放置一块</button>
+        </div>
+        <p>也可以在游戏聊天中让队友采集或合成指定物品。放置使用背包方块；交付是在玩家身边丢出物品。</p>
+      </div>
+    </section>
     <section class="card">
       <h2>连接到 Minecraft Java</h2>
       <div class="fields">
@@ -114,7 +129,7 @@
         <div class="metric"><span>附近敌对生物</span><b id="hostileCount">—</b></div>
         <div class="metric"><span>自动进食</span><b id="autoEatState">—</b></div>
       </div>
-      <p>附近资源（16 格内，最多扫描 80 个候选）</p>
+      <p>附近资源（32 格内，最多扫描 120 个候选）</p>
       <div id="resources" class="compact-list">进入世界后显示。</div>
       <p>附近实体（24 格内）</p>
       <div id="entities" class="compact-list">进入世界后显示。</div>
@@ -134,7 +149,7 @@
           <option value="sand">沙子</option><option value="dirt">泥土</option><option value="gravel">沙砾</option>
         </select></label>
         <label>数量<input id="collectCount" type="number" min="1" max="32" value="4"></label>
-        <label>搜索半径<input id="collectDistance" type="number" min="4" max="32" value="16"></label>
+        <label>搜索半径<input id="collectDistance" type="number" min="4" max="64" value="32"></label>
         <button id="collect" class="primary">开始采集</button>
       </div>
       <div class="task-grid" style="margin-top:12px">
@@ -150,18 +165,20 @@
         <button id="craft" class="primary">开始合成</button>
       </div>
       <div class="buttons"><button id="equip">穿戴最佳装备</button></div>
-      <div class="notice">采集只处理白名单资源，最多 32 个、32 格；不会拆箱子、建筑功能方块或沿途乱挖。合成只使用已有材料。</div>
+      <div class="notice">标准模式采集最多 32 个、自动扩展至 64 格；Developer Mode 最多 128 个、扩展至 128 格。范围仅覆盖已加载区块。此处合成按钮使用已有材料；聊天中的制作请求可自动准备已支持配方的材料。</div>
     </section>
 
     <section class="card wide">
       <h2>生存与 PvE</h2>
+      <p id="combatDecision">自卫/护卫尚未开启。</p>
       <div class="buttons">
         <button id="autoEat">自动进食</button>
+        <button id="selfDefense">开启常驻自卫</button>
         <button id="attackHostile">攻击最近敌怪</button>
         <button id="guard" class="primary">护卫所选玩家</button>
         <button id="combatStop" class="danger">立即停止全部任务</button>
       </div>
-      <div class="notice">PvE 只识别固定敌对生物白名单，永远不会主动攻击玩家、村民、宠物、盔甲架或命名实体；生命值 ≤ 6 时拒绝开战或撤退，单次主动战斗最多 30 秒。</div>
+      <div class="notice">“保护自己 / defend yourself”开启常驻自卫；新采集任务保留开关，遇敌暂停并恢复剩余进度。“关闭自卫”只关闭模式，“立即停止”同时关闭自卫和任务。合成、放置等已提交操作在步骤边界让出控制；被动跟随暂不支持战斗后自动恢复。标准模式保留血量、装备和敌怪限制，Developer Mode 放宽限制；两种模式都不自动攻击玩家。</div>
     </section>
 
     <section class="card wide">
@@ -208,9 +225,19 @@
     $('statusPill').className = `pill ${ready ? 'ready' : state?.status === 'error' ? 'error' : ''}`
     $('connect').disabled = ready || busy
     $('disconnect').disabled = !ready && !busy && state?.status !== 'error'
-    const taskRunning = Boolean(state?.currentAction)
-    for (const id of ['say','follow','look','collect','craft','equip','attackHostile','guard','autoEat']) $(id).disabled = !ready || taskRunning
-    for (const id of ['stop','combatStop']) $(id).disabled = !ready
+    const developer = state?.developerMode === true
+    $('developerMode').textContent = developer ? 'Developer Mode 已开启 · 点击恢复标准模式' : '标准模式 · 点击开启 Developer Mode'
+    $('developerMode').classList.toggle('toggle-on', developer)
+    $('developerTools').hidden = !developer
+    $('modeDescription').textContent = developer ? '已放宽游戏内执行限制：普通方块、背包交付、更大搜索范围和可破坏地形的寻路。' : '标准模式：固定资源列表，不沿途挖路；护卫也可以被新任务替换。'
+    $('collectCount').max = developer ? 128 : 32
+    $('collectDistance').max = developer ? 128 : 64
+    $('craftCount').max = developer ? 64 : 16
+    const taskRunning = Boolean(state?.currentAction) && !developer && state.currentAction.currentStep?.skill !== 'guard'
+    for (const id of ['say','follow','look','collect','craft','equip','attackHostile','guard','autoEat','selfDefense']) $(id).disabled = !ready || taskRunning
+    for (const id of ['stop','combatStop','selfDefense']) $(id).disabled = !ready
+    for (const id of ['giveItem','placeBlock']) $(id).disabled = !ready || !developer
+    $('say').disabled = !ready
     const bot = state?.bot
     $('botName').textContent = bot?.username || '—'
     $('botVersion').textContent = bot?.version || state?.connection?.version || '—'
@@ -231,9 +258,11 @@
 
   function describeAction(action, bot) {
     if (!action) return bot?.isMoving ? '移动中' : '空闲'
-    const labels={follow:'跟随',collect:'采集',craft:'合成',equip_best:'整理装备',attack_hostile:'PvE',guard:'护卫'}
-    const detail=action.player||action.block||action.item||action.mob||action.target||''
-    return `${labels[action.type]||action.type}${detail?' '+detail:''}${action.phase?' · '+action.phase:''}`
+    const labels={follow:'跟随',plan:'任务计划',collect:'采集',craft:'合成',smelt:'熔炼',place_workstation:'放置工作站',equip_best:'整理装备',attack_hostile:'PvE',guard:'护卫',set_auto_eat:'自动进食'}
+    const detail=action.summary||action.player||action.block||action.item||action.mob||action.target||''
+    const step=action.currentStep?.skill ? ` · ${labels[action.currentStep.skill]||action.currentStep.skill}` : ''
+    const progress=action.progress?.total ? ` ${action.progress.completed||0}/${action.progress.total}` : ''
+    return `${action.status==='paused'?'暂停中（自卫） · ':''}${labels[action.type]||action.type}${progress}${detail?' · '+detail:''}${step}${action.phase?' · '+action.phase:''}`
   }
 
   function renderWorld(world, inventory) {
@@ -241,6 +270,11 @@
     $('worldTime').textContent=world?.time ? `第 ${world.time.day??'?'} 天 · ${world.time.isDay?'白天':'夜晚'} · ${world.raining?'下雨':'晴'}` : '—'
     $('hostileCount').textContent=world ? String(world.nearbyHostiles?.length||0) : '—'
     $('autoEatState').textContent=world ? `${world.autoEatEnabled?'开启':'关闭'}${world.isEating?' · 正在进食':''}` : '—'
+    const combat = world?.combat
+    const combatReasons = { ENGAGING:'正在迎战', EQUIPPING:'正在准备装备', EATING:'等待进食完成', NO_HOSTILE_IN_RANGE:'范围内未识别到敌怪', TARGET_EXCLUDED_BY_MODE:'目标被当前模式排除', HEALTH_TOO_LOW:'生命值低于标准模式阈值', AVOIDING_CREEPER:'正在避开苦力怕', THREAT_OVERWHELMING:'敌人数目超过标准模式限制', PLAYER_NOT_VISIBLE:'看不到被护卫玩家', ATTACK_ERROR:'攻击失败，稍后重试（见日志）' }
+    $('combatDecision').textContent = combat ? `${combat.self?'自卫':'护卫'}：${combatReasons[combat.reason]||combat.reason} · ${combat.radius} 格内识别敌怪 ${combat.hostileCount} 个${combat.target?' · 目标 '+combat.target:''}` : world?.selfDefense?.enabled ? '常驻自卫已开启，等待敌怪或任务让出控制。' : '自卫/护卫尚未开启。'
+    $('selfDefense').textContent = world?.selfDefense?.enabled ? '关闭常驻自卫' : '开启常驻自卫'
+    $('selfDefense').classList.toggle('toggle-on', Boolean(world?.selfDefense?.enabled))
     $('autoEat').textContent=world?.autoEatEnabled ? '关闭自动进食' : '开启自动进食'
     $('autoEat').classList.toggle('toggle-on',Boolean(world?.autoEatEnabled))
     renderChips('resources',(world?.nearbyResources||[]).map(item=>({text:`${item.name} ×${item.count}`})))
@@ -286,6 +320,9 @@
 
   $('connect').onclick=()=>run(async()=>{ await api('/api/connect','POST',{host:$('host').value,port:Number($('port').value),username:$('username').value,auth:$('auth').value,version:$('version').value}) })
   $('disconnect').onclick=()=>run(()=>api('/api/disconnect','POST',{}))
+  $('developerMode').onclick=()=>run(()=>api('/api/mode','POST',{developerMode:!(state?.developerMode)}))
+  $('giveItem').onclick=()=>run(()=>api('/api/action','POST',{type:'give_item',item:$('developerItem').value,count:Number($('developerCount').value),player:selectedPlayer}))
+  $('placeBlock').onclick=()=>run(()=>api('/api/action','POST',{type:'place_workstation',item:$('developerItem').value}))
   $('say').onclick=()=>run(async()=>{ await api('/api/action','POST',{type:'say',message:$('message').value}); $('message').value='' })
   $('message').onkeydown=event=>{ if(event.key==='Enter') $('say').click() }
   $('follow').onclick=()=>run(()=>api('/api/action','POST',{type:'follow',player:selectedPlayer,range:3}))
@@ -297,6 +334,7 @@
   $('autoEat').onclick=()=>run(()=>api('/api/action','POST',{type:'set_auto_eat',enabled:!(state?.world?.autoEatEnabled)}))
   $('attackHostile').onclick=()=>run(()=>api('/api/action','POST',{type:'attack_hostile',radius:12}))
   $('guard').onclick=()=>run(()=>api('/api/action','POST',{type:'guard',player:selectedPlayer,radius:12}))
+  $('selfDefense').onclick=()=>run(()=>api('/api/action','POST',{type:'set_self_defense',enabled:!state?.world?.selfDefense?.enabled,radius:state?.developerMode?24:12}))
   $('combatStop').onclick=()=>run(()=>api('/api/action','POST',{type:'stop'}))
   $('installSkin').onclick=()=>run(async()=>{
     const file=$('skinFile').files?.[0]; if(!file) throw new Error('请先选择一个 64×64 PNG。'); if(file.size>128*1024) throw new Error('皮肤 PNG 必须小于 128 KB。')

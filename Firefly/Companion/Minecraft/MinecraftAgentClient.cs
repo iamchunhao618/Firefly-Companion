@@ -19,6 +19,22 @@ internal sealed record MinecraftDirectedChat(
     bool IsWhisper,
     DateTimeOffset ReceivedAt);
 
+internal sealed record MinecraftAgentTaskEvent(
+    long EventId,
+    string EventType,
+    string GoalId,
+    string TaskId,
+    string StepId,
+    string Skill,
+    string Status,
+    string Code,
+    string Message,
+    bool Retryable,
+    DateTimeOffset ReceivedAt)
+{
+    public bool IsTerminal => EventType is "task_completed" or "task_failed" or "task_cancelled";
+}
+
 internal sealed record MinecraftAgentBridgeSnapshot(
     bool BridgeRunning,
     bool Connected,
@@ -28,8 +44,38 @@ internal sealed record MinecraftAgentBridgeSnapshot(
     string WorldSummary,
     string LastError)
 {
+    public bool DeveloperMode { get; init; }
+
     public static MinecraftAgentBridgeSnapshot Stopped { get; } =
         new(false, false, "bridge_not_running", string.Empty, "http://127.0.0.1:31877/", string.Empty, string.Empty);
+}
+
+/// <summary>Something the teammate noticed in the world (player hurt, nightfall, a monster…), from the bridge.</summary>
+internal sealed record MinecraftTeammateEvent(long EventId, string Kind, string Priority, string Message, DateTimeOffset At);
+
+/// <summary>
+/// Keeps teammate remarks natural: at most one every 20 s (8 s for urgent ones such as the
+/// player being attacked), low-priority remarks only after a minute of quiet, and nothing
+/// older than 20 s (the moment has passed).
+/// </summary>
+internal sealed class MinecraftTeammateTalkPolicy
+{
+    private DateTimeOffset? _lastSpokenAt;
+
+    public bool ShouldSpeak(MinecraftTeammateEvent teammateEvent, DateTimeOffset now)
+    {
+        if (teammateEvent.Kind == "autonomy" || now - teammateEvent.At > TimeSpan.FromSeconds(20))
+            return false;
+        TimeSpan gap = teammateEvent.Priority switch
+        {
+            "high" => TimeSpan.FromSeconds(8),
+            "low" => TimeSpan.FromSeconds(60),
+            _ => TimeSpan.FromSeconds(20),
+        };
+        return _lastSpokenAt is not DateTimeOffset last || now - last >= gap;
+    }
+
+    public void MarkSpoken(DateTimeOffset at) => _lastSpokenAt = at;
 }
 
 internal sealed class MinecraftAgentClient : IDisposable
@@ -37,10 +83,12 @@ internal sealed class MinecraftAgentClient : IDisposable
     private readonly string _controlFilePath;
     private readonly string[] _characterAliases;
     private readonly Func<MinecraftDirectedChat, CancellationToken, Task> _onDirectedChat;
+    private readonly Func<MinecraftAgentTaskEvent, CancellationToken, Task>? _onTaskEvent;
     private readonly HttpClient _httpClient;
     private readonly CancellationTokenSource _lifetimeCancellation = new();
     private readonly object _gate = new();
     private Task? _pollTask;
+    private CancellationTokenSource? _chatCancellation;
     private BridgeControl? _control;
     private int? _observedProcessId;
     private long _lastEventId;
@@ -49,11 +97,13 @@ internal sealed class MinecraftAgentClient : IDisposable
     public MinecraftAgentClient(
         string projectRoot,
         string characterDisplayName,
-        Func<MinecraftDirectedChat, CancellationToken, Task> onDirectedChat)
+        Func<MinecraftDirectedChat, CancellationToken, Task> onDirectedChat,
+        Func<MinecraftAgentTaskEvent, CancellationToken, Task>? onTaskEvent = null)
     {
         _controlFilePath = Path.Combine(projectRoot, ".runtime", "minecraft-agent-bridge", "control.json");
         _characterAliases = BuildAliases(characterDisplayName);
         _onDirectedChat = onDirectedChat;
+        _onTaskEvent = onTaskEvent;
         _httpClient = new HttpClient(new HttpClientHandler { UseProxy = false })
         {
             Timeout = TimeSpan.FromSeconds(5),
@@ -61,6 +111,9 @@ internal sealed class MinecraftAgentClient : IDisposable
     }
 
     public event EventHandler<MinecraftAgentBridgeSnapshot>? SnapshotChanged;
+
+    /// <summary>Raised on the polling thread for each teammate event; handlers must not block.</summary>
+    public event EventHandler<MinecraftTeammateEvent>? TeammateEvent;
 
     public MinecraftAgentBridgeSnapshot Snapshot
     {
@@ -104,11 +157,40 @@ internal sealed class MinecraftAgentClient : IDisposable
 
     public Task ExecuteGreenActionAsync(string action, JsonObject arguments, CancellationToken cancellationToken)
     {
-        if (action is not ("collect" or "craft" or "equip_best" or "attack_hostile" or "guard" or "set_auto_eat"))
+        if (action is not ("collect" or "craft" or "equip_best" or "attack_hostile" or "guard" or "set_auto_eat" or "set_self_defense"))
             throw new ArgumentOutOfRangeException(nameof(action), "Minecraft Green action is not allowlisted.");
         JsonObject body = new() { ["type"] = action };
         foreach ((string key, JsonNode? value) in arguments)
             body[key] = value?.DeepClone();
+        return PostAsync("api/action", body, cancellationToken);
+    }
+
+    public Task ExecutePlanAsync(MinecraftGoalPlan plan, string requestedBy, CancellationToken cancellationToken)
+    {
+        if (plan.Steps.Count is < 1 or > 8)
+            throw new ArgumentOutOfRangeException(nameof(plan), "Minecraft plan must contain 1–8 steps.");
+        JsonArray steps = [];
+        foreach (MinecraftGoalStep step in plan.Steps)
+        {
+            JsonObject item = new()
+            {
+                ["stepId"] = step.StepId,
+                ["skill"] = step.Skill,
+                ["args"] = step.Arguments.DeepClone(),
+            };
+            steps.Add(item);
+        }
+        JsonObject body = new()
+        {
+            ["type"] = "execute_plan",
+            ["goal"] = new JsonObject
+            {
+                ["intent"] = plan.Intent,
+                ["summary"] = plan.Summary,
+                ["requestedBy"] = requestedBy,
+            },
+            ["steps"] = steps,
+        };
         return PostAsync("api/action", body, cancellationToken);
     }
 
@@ -129,7 +211,7 @@ internal sealed class MinecraftAgentClient : IDisposable
             {
                 Debug.WriteLine($"Minecraft bridge poll failed: {exception.Message}");
                 Publish(new MinecraftAgentBridgeSnapshot(
-                    File.Exists(_controlFilePath),
+                    false,
                     false,
                     "bridge_unavailable",
                     string.Empty,
@@ -155,6 +237,7 @@ internal sealed class MinecraftAgentClient : IDisposable
         BridgeControl? control = LoadControl();
         if (control is null)
         {
+            CancelDirectedChat();
             _control = null;
             _observedProcessId = null;
             _lastEventId = 0;
@@ -164,7 +247,8 @@ internal sealed class MinecraftAgentClient : IDisposable
 
         bool newBridgeProcess = _observedProcessId != control.ProcessId;
         _control = control;
-        using HttpRequestMessage request = CreateRequest(HttpMethod.Get, "api/state", null, control);
+        long requestedEventId = newBridgeProcess ? 0 : _lastEventId;
+        using HttpRequestMessage request = CreateRequest(HttpMethod.Get, $"api/state?sinceEventId={requestedEventId}", null, control);
         using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
         string json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
@@ -178,15 +262,21 @@ internal sealed class MinecraftAgentClient : IDisposable
             : string.Empty;
         string worldSummary = BuildWorldSummary(state);
 
-        Publish(new MinecraftAgentBridgeSnapshot(true, connected, status, botUsername, control.BaseUrl, worldSummary, lastError));
+        Publish(new MinecraftAgentBridgeSnapshot(true, connected, status, botUsername, control.BaseUrl, worldSummary, lastError)
+        {
+            DeveloperMode = ReadBoolean(state, "developerMode"),
+        });
         JsonElement events = state.TryGetProperty("events", out JsonElement eventList) ? eventList : default;
         long newestEventId = events.ValueKind == JsonValueKind.Array
             ? events.EnumerateArray().Select(item => ReadInt64(item, "id")).DefaultIfEmpty(0).Max()
             : 0;
         if (newBridgeProcess)
         {
+            CancelDirectedChat();
             _observedProcessId = control.ProcessId;
-            _lastEventId = newestEventId;
+            _lastEventId = state.TryGetProperty("eventCursor", out JsonElement cursor) && cursor.ValueKind == JsonValueKind.Object
+                ? Math.Max(newestEventId, ReadInt64(cursor, "latestEventId"))
+                : newestEventId;
             return;
         }
         if (events.ValueKind != JsonValueKind.Array)
@@ -199,12 +289,55 @@ internal sealed class MinecraftAgentClient : IDisposable
                 continue;
             _lastEventId = eventId;
             string type = ReadString(item, "type");
+            DateTimeOffset at = DateTimeOffset.TryParse(ReadString(item, "at"), out DateTimeOffset parsed)
+                ? parsed
+                : DateTimeOffset.UtcNow;
+            if (type.StartsWith("task_", StringComparison.Ordinal) &&
+                item.TryGetProperty("data", out JsonElement taskData) &&
+                taskData.ValueKind == JsonValueKind.Object &&
+                _onTaskEvent is not null)
+            {
+                try
+                {
+                    await _onTaskEvent(new MinecraftAgentTaskEvent(
+                        eventId,
+                        type,
+                        ReadString(taskData, "goalId"),
+                        ReadString(taskData, "taskId"),
+                        ReadString(taskData, "stepId"),
+                        ReadString(taskData, "skill"),
+                        ReadString(taskData, "status"),
+                        ReadString(taskData, "code"),
+                        ReadString(item, "message"),
+                        ReadBoolean(taskData, "retryable"),
+                        at), cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    Debug.WriteLine($"Minecraft task event failed: {exception}");
+                }
+                continue;
+            }
+            if (type == "teammate" &&
+                item.TryGetProperty("data", out JsonElement teammateData) &&
+                teammateData.ValueKind == JsonValueKind.Object)
+            {
+                TeammateEvent?.Invoke(this, new MinecraftTeammateEvent(
+                    eventId,
+                    ReadString(teammateData, "kind"),
+                    ReadString(teammateData, "priority"),
+                    ReadString(item, "message"),
+                    at));
+                continue;
+            }
             if (type is not ("chat" or "whisper") ||
                 !item.TryGetProperty("data", out JsonElement data) ||
                 data.ValueKind != JsonValueKind.Object)
-            {
                 continue;
-            }
             string username = ReadString(data, "username");
             string message = ReadString(data, "message");
             if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(message))
@@ -213,24 +346,43 @@ internal sealed class MinecraftAgentClient : IDisposable
             string? directedMessage = ExtractDirectedMessage(message, botUsername, whisper);
             if (string.IsNullOrWhiteSpace(directedMessage))
                 continue;
-            DateTimeOffset at = DateTimeOffset.TryParse(ReadString(item, "at"), out DateTimeOffset parsed)
-                ? parsed
-                : DateTimeOffset.UtcNow;
+            DispatchDirectedChat(new MinecraftDirectedChat(eventId, username, directedMessage, whisper, at), cancellationToken);
+        }
+    }
+
+    // Polling must never wait for model generation. A newer directed message
+    // supersedes pending language processing, so stop cannot queue behind it.
+    private void DispatchDirectedChat(MinecraftDirectedChat chat, CancellationToken cancellationToken)
+    {
+        CancellationTokenSource source = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        lock (_gate)
+        {
+            _chatCancellation?.Cancel();
+            _chatCancellation = source;
+        }
+        _ = Task.Run(async () =>
+        {
             try
             {
-                await _onDirectedChat(
-                    new MinecraftDirectedChat(eventId, username, directedMessage, whisper, at),
-                    cancellationToken).ConfigureAwait(false);
+                source.Token.ThrowIfCancellationRequested();
+                await _onDirectedChat(chat, source.Token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (source.IsCancellationRequested) { }
+            catch (Exception exception) { Debug.WriteLine($"Minecraft directed chat failed: {exception}"); }
+            finally
             {
-                throw;
+                lock (_gate)
+                {
+                    if (ReferenceEquals(_chatCancellation, source)) _chatCancellation = null;
+                    source.Dispose();
+                }
             }
-            catch (Exception exception)
-            {
-                Debug.WriteLine($"Minecraft directed chat failed: {exception}");
-            }
-        }
+        });
+    }
+
+    private void CancelDirectedChat()
+    {
+        lock (_gate) _chatCancellation?.Cancel();
     }
 
     private string? ExtractDirectedMessage(string rawMessage, string botUsername, bool whisper)
@@ -254,6 +406,7 @@ internal sealed class MinecraftAgentClient : IDisposable
 
     private async Task PostAsync(string relativePath, JsonObject body, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         BridgeControl control = _control ?? throw new InvalidOperationException("Minecraft Agent Bridge is not running.");
         using HttpRequestMessage request = CreateRequest(HttpMethod.Post, relativePath, body, control);
         using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
@@ -363,6 +516,8 @@ internal sealed class MinecraftAgentClient : IDisposable
         }
         if (state.TryGetProperty("world", out JsonElement world) && world.ValueKind == JsonValueKind.Object)
         {
+            if (world.TryGetProperty("selfDefense", out JsonElement defense) && defense.ValueKind == JsonValueKind.Object)
+                parts.Add($"常驻自卫 {(defense.TryGetProperty("enabled", out JsonElement defenseEnabled) && defenseEnabled.ValueKind == JsonValueKind.True ? "开启" : "关闭")}");
             if (world.TryGetProperty("nearbyResources", out JsonElement resources) && resources.ValueKind == JsonValueKind.Array)
             {
                 string values = string.Join("、", resources.EnumerateArray().Take(16).Select(item =>
@@ -375,6 +530,13 @@ internal sealed class MinecraftAgentClient : IDisposable
                     $"{ReadString(item, "name")}({ReadNumberText(item, "distance")}格)"));
                 parts.Add(string.IsNullOrWhiteSpace(values) ? "附近没有识别到敌对生物" : $"附近敌对生物：{values}");
             }
+        }
+        if (state.TryGetProperty("skillCatalog", out JsonElement skills) && skills.ValueKind == JsonValueKind.Array)
+        {
+            string values = string.Join("、", skills.EnumerateArray().Take(20).Select(item => ReadString(item, "id"))
+                .Where(value => !string.IsNullOrWhiteSpace(value)));
+            if (!string.IsNullOrWhiteSpace(values))
+                parts.Add($"当前可用技能：{values}");
         }
         return string.Join("；", parts).Replace('\0', ' ').Replace('\r', ' ').Replace('\n', ' ');
     }

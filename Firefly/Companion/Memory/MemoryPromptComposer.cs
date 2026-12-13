@@ -20,7 +20,7 @@ internal static class MemoryPromptComposer
         foreach (RetrievedMemory memory in memories)
         {
             prompt.Append("- [")
-                .Append(memory.Kind == "semantic" ? "语义记忆" : "事件记忆")
+                .Append(KindLabel(memory.Kind))
                 .Append("] ")
                 .Append(memory.Content.Replace('\r', ' ').Replace('\n', ' '))
                 .AppendLine();
@@ -28,4 +28,17 @@ internal static class MemoryPromptComposer
         prompt.AppendLine("</long_term_memory>");
         return prompt.ToString();
     }
+
+    private static string KindLabel(string kind) => kind switch
+    {
+        "semantic" or "fact" => "事实",
+        "preference" => "偏好",
+        "state" => "近况（可能已变化）",
+        "plan" => "计划",
+        "skill" => "会做的事",
+        "person" => "人物",
+        "topic" => "话题",
+        "context" => "以前会话的摘要",
+        _ => "经历",
+    };
 }

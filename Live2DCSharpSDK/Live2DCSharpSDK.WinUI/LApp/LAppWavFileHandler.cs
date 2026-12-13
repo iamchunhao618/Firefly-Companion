@@ -30,6 +30,7 @@ public sealed class LAppWavFileHandler : IDisposable
     private bool _streamPlaybackStarted;
 
     private CancellationTokenSource? _delayCts;
+    private CancellationTokenSource? _streamPlaybackCancellation;
 
     /// <summary>最近一次测量的 RMS 値（口型同步用）</summary>
     public float GetRms() => _lastRms;
@@ -153,38 +154,44 @@ public sealed class LAppWavFileHandler : IDisposable
     /// </summary>
     public async Task<TimeSpan> PlayStreamingAsync(StreamingPcmBuffer buffer, CancellationToken cancellationToken)
     {
-        PcmAudioFormat format = await buffer.FormatReady.WaitAsync(cancellationToken);
-        if (format.SampleRate <= 0 || format.Channels is < 1 or > 2 || format.BitsPerSample is not (8 or 16 or 24 or 32))
-            throw new InvalidDataException("The streamed audio format is not supported for playback.");
-
-        _delayCts?.Cancel();
-        _delayCts?.Dispose();
-        _delayCts = null;
-        _player?.Pause();
-
-        lock (_pcmLock)
+        _streamPlaybackCancellation?.Cancel();
+        using CancellationTokenSource playbackCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _streamPlaybackCancellation = playbackCancellation;
+        CancellationToken playbackToken = playbackCancellation.Token;
+        try
         {
-            _pcmData = null;
-            _streamingPcmData = [];
-            _sampleRate = format.SampleRate;
-            _sampleOffset = 0;
-            _userTimeSeconds = 0f;
-            _lastRms = 0f;
-            _streamPlaybackStarted = false;
-        }
+            PcmAudioFormat format = await buffer.FormatReady.WaitAsync(playbackToken);
+            if (format.SampleRate <= 0 || format.Channels is < 1 or > 2 || format.BitsPerSample is not (8 or 16 or 24 or 32))
+                throw new InvalidDataException("The streamed audio format is not supported for playback.");
 
-        using CancellationTokenSource readCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        AudioEncodingProperties encoding = AudioEncodingProperties.CreatePcm(
+            _delayCts?.Cancel();
+            _delayCts?.Dispose();
+            _delayCts = null;
+            _player?.Pause();
+
+            lock (_pcmLock)
+            {
+                _pcmData = null;
+                _streamingPcmData = [];
+                _sampleRate = format.SampleRate;
+                _sampleOffset = 0;
+                _userTimeSeconds = 0f;
+                _lastRms = 0f;
+                _streamPlaybackStarted = false;
+            }
+
+            using CancellationTokenSource readCancellation = CancellationTokenSource.CreateLinkedTokenSource(playbackToken);
+            AudioEncodingProperties encoding = AudioEncodingProperties.CreatePcm(
             (uint)format.SampleRate,
             (uint)format.Channels,
             (uint)format.BitsPerSample);
-        MediaStreamSource source = new(new AudioStreamDescriptor(encoding))
+            MediaStreamSource source = new(new AudioStreamDescriptor(encoding))
         {
             BufferTime = TimeSpan.Zero,
             CanSeek = false
         };
-        TimeSpan sampleTimestamp = TimeSpan.Zero;
-        source.SampleRequested += async (_, args) =>
+            TimeSpan sampleTimestamp = TimeSpan.Zero;
+            source.SampleRequested += async (_, args) =>
         {
             var deferral = args.Request.GetDeferral();
             try
@@ -220,29 +227,36 @@ public sealed class LAppWavFileHandler : IDisposable
             }
         };
 
-        _player ??= new MediaPlayer();
-        TaskCompletionSource mediaEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TypedEventHandler<MediaPlayer, object> mediaEndedHandler = (_, _) => mediaEnded.TrySetResult();
-        _player.MediaEnded += mediaEndedHandler;
-        try
-        {
-            _player.Source = MediaSource.CreateFromMediaStreamSource(source);
-            _player.Play();
+            _player ??= new MediaPlayer();
+            TaskCompletionSource mediaEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TypedEventHandler<MediaPlayer, object> mediaEndedHandler = (_, _) => mediaEnded.TrySetResult();
+            _player.MediaEnded += mediaEndedHandler;
+            try
+            {
+                _player.Source = MediaSource.CreateFromMediaStreamSource(source);
+                _player.Play();
 
-            await buffer.FirstPcmReady.WaitAsync(cancellationToken);
-            await mediaEnded.Task.WaitAsync(cancellationToken);
-            return TimeSpan.FromSeconds(buffer.AudioBytes / (double)format.BytesPerSecond);
+                await buffer.FirstPcmReady.WaitAsync(playbackToken);
+                await mediaEnded.Task.WaitAsync(playbackToken);
+                return TimeSpan.FromSeconds(buffer.AudioBytes / (double)format.BytesPerSecond);
+            }
+            finally
+            {
+                _player.MediaEnded -= mediaEndedHandler;
+                readCancellation.Cancel();
+            }
         }
         finally
         {
-            _player.MediaEnded -= mediaEndedHandler;
-            readCancellation.Cancel();
+            if (ReferenceEquals(_streamPlaybackCancellation, playbackCancellation))
+                _streamPlaybackCancellation = null;
         }
     }
 
     /// <summary>停止播放并重置状态</summary>
     public void Stop()
     {
+        _streamPlaybackCancellation?.Cancel();
         _delayCts?.Cancel();
         _delayCts?.Dispose();
         _delayCts = null;

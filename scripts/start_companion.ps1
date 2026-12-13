@@ -100,7 +100,10 @@ function Test-LocalGptSovitsProcess([int]$Port) {
 function Start-BackgroundPowerShell([string]$Name, [string]$ScriptPath, [string[]]$ScriptArguments = @()) {
     $stdout = Join-Path $logsRoot ("launcher-" + $Name + ".out.log")
     $stderr = Join-Path $logsRoot ("launcher-" + $Name + ".err.log")
-    $arguments = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $ScriptPath) + $ScriptArguments
+    # Start-Process joins ArgumentList with spaces and does not quote, so a
+    # project path such as "C:\AI Project\AIGF" must be quoted explicitly.
+    $quotedArguments = @($ScriptArguments | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } })
+    $arguments = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ('"' + $ScriptPath + '"')) + $quotedArguments
     Start-Process -FilePath "powershell.exe" `
         -ArgumentList $arguments `
         -WorkingDirectory $projectRoot `
@@ -156,9 +159,29 @@ if (-not (Test-LoopbackPort $gptUrl)) {
     Write-Host "GPT-SoVITS is already listening."
 }
 
+# Optional STT backend. Default "whisper" keeps faster-whisper. "sensevoice"
+# starts SenseVoiceSmall INT8 (CPU) with the same /transcribe protocol and
+# points Firefly's WHISPER_URL at it for this launch only.
 $voiceEnabled = Get-DotEnvValue "VOICE_INPUT_ENABLED" "true"
+$sttBackend = (Get-DotEnvValue "STT_BACKEND" "whisper").Trim().ToLowerInvariant()
+if ($sttBackend -notin @("whisper", "sensevoice")) {
+    Write-Warning "Unknown STT_BACKEND '$sttBackend'; using whisper."
+    $sttBackend = "whisper"
+}
 $whisperUrl = Get-DotEnvValue "WHISPER_URL" "http://127.0.0.1:10300"
-if ($voiceEnabled -ieq "true") {
+if ($voiceEnabled -ieq "true" -and $sttBackend -eq "sensevoice") {
+    $senseVoiceUrl = Get-DotEnvValue "SENSEVOICE_URL" "http://127.0.0.1:10310"
+    if (-not (Test-LoopbackPort $senseVoiceUrl)) {
+        if (Test-LocalServiceProcess "sensevoice_server.py") {
+            Write-Host "SenseVoice is still loading its model."
+        } else {
+            Start-BackgroundPowerShell "sensevoice" (Join-Path $PSScriptRoot "start_sensevoice.ps1") @("-Port", "$(([Uri]$senseVoiceUrl).Port)")
+        }
+    } else {
+        Write-Host "SenseVoice is already listening."
+    }
+    $env:WHISPER_URL = $senseVoiceUrl
+} elseif ($voiceEnabled -ieq "true") {
     if (-not (Test-LoopbackPort $whisperUrl)) {
         if (Test-LocalServiceProcess "whisper_server.py") {
             Write-Host "Whisper is still loading its model."

@@ -45,12 +45,14 @@ internal sealed class OpenAICompatibleGameVisionObserver : IGameVisionObserver
     private readonly HttpClient _httpClient;
     private readonly Uri _uri;
     private readonly TimeSpan _timeout;
+    private readonly int _maxTokens;
 
     public OpenAICompatibleGameVisionObserver(CompanionSettings settings, HttpMessageHandler? handler = null)
     {
         _apiKey = settings.VisionApiKey;
-        _model = settings.VisionModel;
-        _timeout = TimeSpan.FromSeconds(settings.VisionTimeoutSeconds);
+        _model = string.IsNullOrWhiteSpace(settings.GameVisionModel) ? settings.VisionModel : settings.GameVisionModel;
+        _timeout = TimeSpan.FromSeconds(settings.GameVisionTimeoutSeconds);
+        _maxTokens = settings.GameVisionMaxTokens;
         _httpClient = handler is null ? new HttpClient() : new HttpClient(handler);
         _httpClient.Timeout = Timeout.InfiniteTimeSpan;
         string endpoint = settings.VisionBaseUrl.Trim().TrimEnd('/');
@@ -85,7 +87,7 @@ internal sealed class OpenAICompatibleGameVisionObserver : IGameVisionObserver
                 }
             },
             temperature = 0.0,
-            max_tokens = 1000,
+            max_tokens = _maxTokens,
             stream = false
         };
         using HttpRequestMessage request = new(HttpMethod.Post, _uri)

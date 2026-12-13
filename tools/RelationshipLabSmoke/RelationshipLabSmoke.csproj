@@ -11,8 +11,6 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\RelationshipLab\LabSettingsStore.cs" Link="LabSettingsStore.cs" />
-    <Compile Include="..\RelationshipLab\MemoryLabModels.cs" Link="MemoryLabModels.cs" />
-    <Compile Include="..\RelationshipLab\MemoryLabStore.cs" Link="MemoryLabStore.cs" />
     <Compile Include="..\..\Firefly\Companion\Memory\IMemoryEmbeddingProvider.cs" Link="Memory\IMemoryEmbeddingProvider.cs" />
     <Compile Include="..\..\Firefly\Companion\Memory\HashEmbeddingProvider.cs" Link="Memory\HashEmbeddingProvider.cs" />
     <Compile Include="..\..\Firefly\Companion\Memory\MemoryModels.cs" Link="Memory\MemoryModels.cs" />
@@ -21,5 +19,7 @@
     <Compile Include="..\..\Firefly\Companion\Events\EventModels.cs" Link="Events\EventModels.cs" />
     <Compile Include="..\..\Firefly\Companion\Events\EventPresets.cs" Link="Events\EventPresets.cs" />
     <Compile Include="..\..\Firefly\Companion\Events\EventStore.cs" Link="Events\EventStore.cs" />
+    <Compile Include="..\..\Firefly\Companion\LLM\ILLMProvider.cs" Link="LLM\ILLMProvider.cs" />
+    <Compile Include="..\..\Firefly\Companion\Proactive\*.cs" Link="Proactive\%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

@@ -8,5 +8,7 @@
   <ItemGroup>
     <Compile Include="..\..\Firefly\Companion\CompanionSettings.cs" Link="CompanionSettings.cs" />
     <Compile Include="..\..\Firefly\Companion\Voice\WhisperClient.cs" Link="WhisperClient.cs" />
+    <Compile Include="..\..\Firefly\Companion\Characters\CharacterProfile.cs" Link="CharacterProfile.cs" />
+    <Compile Include="..\..\Firefly\Companion\Characters\CharacterProfileRegistry.cs" Link="CharacterProfileRegistry.cs" />
   </ItemGroup>
 </Project>

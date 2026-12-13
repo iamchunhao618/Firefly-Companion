@@ -7,6 +7,7 @@ using Firefly.Companion.Events;
 using Firefly.Companion.Game;
 using Firefly.Companion.LLM;
 using Firefly.Companion.Minecraft;
+using Firefly.Companion.Proactive;
 using Firefly.Companion.Relationship;
 using Firefly.Companion.Tools;
 using Firefly.Companion.Vision;
@@ -31,7 +32,6 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Timers;
 using Vanara.PInvoke;
@@ -57,7 +57,8 @@ public sealed partial class MainWindow : Window
     private AvatarDiagnosticsLogger? _avatarDiagnostics;
     private VoiceInputController? _voiceInputController;
     private VisionCoordinator? _visionCoordinator;
-    private CompanionEventEngine? _eventEngine;
+    private ProactiveEngine? _proactiveEngine;
+    private ProactiveConfig _proactiveConfig = new();
     private EventStore? _eventStore;
     private ToolCoordinator? _toolCoordinator;
     private GameCompanionCoordinator? _gameCompanion;
@@ -65,8 +66,11 @@ public sealed partial class MainWindow : Window
     private MinecraftNaturalLanguageCommandPlanner? _minecraftCommandPlanner;
     private YouTubeCompanionCoordinator? _youtubeCompanion;
     private string _minecraftCharacterContext = string.Empty;
+    private readonly MinecraftTeammateTalkPolicy _minecraftTalkPolicy = new();
+    private int _minecraftTeammateSpeaking;
     private GraphicsCaptureItem? _selectedGameItem;
     private CancellationTokenSource? _companionTurnCancellation;
+    private CancellationTokenSource? _companionWarmupCancellation;
     private CancellationTokenSource? _gameCommentaryCancellation;
     private CancellationTokenSource? _minecraftTurnCancellation;
     private CompanionSettings? _companionSettings;
@@ -150,6 +154,7 @@ public sealed partial class MainWindow : Window
         try
         {
             CompanionVoiceButton.IsEnabled = false;
+            CompanionSkipVoiceButton.IsEnabled = false;
             CompanionSettings settings = CompanionSettings.Load(_userSettings.ActiveCharacterId);
             _companionSettings = settings;
             // March 7th has a tall, narrow canvas. Keep her rendered height while
@@ -228,12 +233,15 @@ public sealed partial class MainWindow : Window
                 }
             }
             CompanionVoiceButton.IsEnabled = _voiceInputController is not null && _userSettings.EnableF2Voice;
+            CompanionSkipVoiceButton.IsEnabled = true;
             ContextVoiceItem.IsEnabled = _voiceInputController is not null && _userSettings.EnableF2Voice;
             CompanionMessages.Add(new CompanionMessageViewModel(ActiveCharacterDisplayName, "我在。想聊点什么？"));
             SetCompanionStatus("就绪");
             if (_userSettings.DebugMode)
                 _ = RefreshRelationshipInspectorAsync();
-            _ = WarmupCompanionAudioAsync(_companionSession);
+            _companionWarmupCancellation?.Cancel();
+            _companionWarmupCancellation = new CancellationTokenSource();
+            _ = WarmupCompanionAudioAsync(_companionSession, _companionWarmupCancellation.Token);
         }
         catch (Exception ex)
         {
@@ -243,17 +251,50 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private static async Task WarmupCompanionAudioAsync(CompanionSession session)
+    private static async Task WarmupCompanionAudioAsync(CompanionSession session, CancellationToken cancellationToken)
     {
-        try
+        // The launcher starts the TTS service and the app together, and the
+        // service needs 15-40 s to load. A single early attempt failed silently,
+        // so the user's first turn paid the cold start (7-18 s measured). Keep
+        // retrying until the service answers, within a bounded window.
+        TimeSpan retryWindow = TimeSpan.FromMinutes(3);
+        Stopwatch elapsed = Stopwatch.StartNew();
+        while (true)
         {
-            await session.WarmupTtsAsync(CancellationToken.None);
-            Debug.WriteLine("GPT-SoVITS silent warmup completed.");
-        }
-        catch (Exception ex)
-        {
-            // Do not make chat unavailable when the optional local TTS service is still starting.
-            Debug.WriteLine($"GPT-SoVITS silent warmup skipped: {ex.Message}");
+            try
+            {
+                await session.WarmupTtsAsync(cancellationToken);
+                Debug.WriteLine($"TTS silent warmup completed after {elapsed.Elapsed.TotalSeconds:F1}s.");
+                return;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or ObjectDisposedException)
+            {
+                // A missing reference audio or a disposed session will not fix itself.
+                Debug.WriteLine($"TTS silent warmup skipped: {ex.Message}");
+                return;
+            }
+            catch (Exception ex)
+            {
+                // Chat stays available while the optional local TTS service is still starting.
+                if (elapsed.Elapsed >= retryWindow)
+                {
+                    Debug.WriteLine($"TTS silent warmup gave up: {ex.Message}");
+                    return;
+                }
+            }
+
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
         }
     }
 
@@ -475,69 +516,208 @@ public sealed partial class MainWindow : Window
         if (_companionSession is null)
             return;
         _eventStore = new EventStore(settings.LongTermMemoryDatabasePath);
-        _eventEngine = new CompanionEventEngine(
+        _proactiveConfig = ProactiveConfig.Load(settings.ProjectRoot, warning => Debug.WriteLine(warning));
+        _proactiveEngine = new ProactiveEngine(
             _eventStore,
-            async cancellationToken =>
-            {
-                CompanionEventContextData data = await _companionSession.GetEventContextAsync(cancellationToken);
-                return new EventEvaluationContext(
-                    DateTimeOffset.UtcNow,
-                    data.Relationship,
-                    data.Memories,
-                    _isPetVisible,
-                    _companionSession.IsTurnRunning || _isVisionBusy);
-            },
-            BuildEventPolicySettings,
-            (eventRecord, cancellationToken) => _companionSession.TryComposeProactiveEventAsync(eventRecord, cancellationToken),
-            DisplayProactiveEventAsync);
+            new Win32ActivityProbe(() => _proactiveConfig),
+            () => _proactiveConfig,
+            BuildProactiveContextAsync,
+            BuildProactiveSettings,
+            DeliverInitiativeAsync,
+            logPath: Path.Combine(settings.ProjectRoot, "logs", "proactive.jsonl"));
         _companionSession.PersistentInteractionCompleted += OnPersistentInteractionCompletedAsync;
-        _eventEngine.StateChanged += EventEngine_StateChanged;
-        _eventEngine.Start();
-        if (!_userSettings.EnableProactiveEvents)
-            _eventEngine.Pause();
+        _proactiveEngine.StateChanged += EventEngine_StateChanged;
+        _proactiveEngine.Start();
+        if (!_userSettings.EnableProactiveEvents || !_isPetVisible)
+            _proactiveEngine.Pause();
         _ = RefreshEventInboxAsync();
     }
 
 
-    private EventPolicySettings BuildEventPolicySettings()
+    private ProactiveSettings BuildProactiveSettings()
     {
         TimeOnly start = TimeOnly.TryParse(_userSettings.ProactiveQuietHoursStart, out TimeOnly parsedStart)
             ? parsedStart
-            : new TimeOnly(23, 0);
+            : new TimeOnly(23, 30);
         TimeOnly end = TimeOnly.TryParse(_userSettings.ProactiveQuietHoursEnd, out TimeOnly parsedEnd)
             ? parsedEnd
             : new TimeOnly(8, 0);
-        return new EventPolicySettings(
-            _userSettings.EnableProactiveEvents,
-            _userSettings.ProactiveMaxEventsPerDay,
-            _userSettings.ProactiveMinimumIntervalHours,
+        return new ProactiveSettings(
+            _userSettings.EnableProactiveEvents ? _userSettings.ProactivityLevel : 0,
+            _userSettings.ProactiveVoice,
+            _userSettings.ProactiveActivityAwareness,
+            _userSettings.ProactiveShareWindowTitles,
             start,
-            end,
-            _userSettings.ProactiveMemoryCallbackProbability,
-            _userSettings.ProactiveAbsenceProbability);
+            end);
     }
 
 
-    private Task OnPersistentInteractionCompletedAsync(
-        CompanionInteractionCompleted interaction,
-        CancellationToken cancellationToken) =>
-        _eventEngine?.RecordInteractionAsync(interaction, cancellationToken) ?? Task.CompletedTask;
+    private async Task<ProactiveContext> BuildProactiveContextAsync(ActivityState activity, CancellationToken cancellationToken)
+    {
+        CompanionSession? session = _companionSession;
+        ProactiveSessionView view = session is null
+            ? new ProactiveSessionView(null, "日常", 0, [])
+            : await session.GetProactiveViewAsync(cancellationToken);
+        IReadOnlyList<CompanionEventRecord> presets = _eventStore is null
+            ? []
+            : await _eventStore.GetDuePendingAsync(DateTimeOffset.UtcNow, 5, cancellationToken);
+        bool composing = false;
+        await RunOnUiAsync(() => composing = CompanionInput.Text.Trim().Length > 0);
+        string mode = _gameCompanion?.IsRunning == true ? "game"
+            : _youtubeCompanion?.IsRunning == true ? "youtube"
+            : _minecraftAgentClient?.Snapshot.Connected == true ? "minecraft"
+            : "none";
+        bool busy = session is null || session.IsTurnRunning || _isVisionBusy ||
+                    _voiceInputController?.IsRecording == true || composing;
+        DateTimeOffset? lastSpoke = session?.LastInitiativeAt is DateTimeOffset initiative &&
+                                    (session.LastUserTurnAt is null || initiative > session.LastUserTurnAt)
+            ? initiative
+            : session?.LastUserTurnAt;
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        return new ProactiveContext(
+            now,
+            now.ToLocalTime(),
+            activity,
+            _isPetVisible,
+            busy,
+            mode,
+            session?.LastUserTurnAt,
+            lastSpoke,
+            session?.GetRecentHistory(10) ?? [],
+            view.AffectMode,
+            view.Mood,
+            view.LastInteractionAt,
+            view.MemoryHooks,
+            presets);
+    }
 
 
-    private async Task DisplayProactiveEventAsync(
-        CompanionEventRecord eventRecord,
-        string content,
+    private async Task<InitiativeDelivery> DeliverInitiativeAsync(
+        InitiativeCandidate candidate,
+        ProactiveSettings settings,
         CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        CompanionTurnOutcome? outcome = await RunCharacterInitiativeAsync(
+            candidate.Direction,
+            null,
+            candidate.RetrievalQuery,
+            settings.Voice,
+            $"{ActiveCharacterDisplayName}想说点什么…",
+            cancellationToken);
+        if (outcome is null)
+            return InitiativeDelivery.Busy;
+        if (outcome.Skipped)
+            return new InitiativeDelivery(false, true, string.Empty, "角色选择不开口");
+        return outcome.AssistantText.Length == 0
+            ? new InitiativeDelivery(false, false, string.Empty, "模型没有生成内容")
+            : new InitiativeDelivery(true, false, outcome.AssistantText, "已开口");
+    }
+
+
+    /// <summary>
+    /// The character speaks first through the normal voice pipeline (proactive interaction,
+    /// commentary). Returns null when another turn is running or the turn failed.
+    /// </summary>
+    private async Task<CompanionTurnOutcome?> RunCharacterInitiativeAsync(
+        string direction,
+        IReadOnlyList<ChatMessage>? context,
+        string? retrievalQuery,
+        bool speakAloud,
+        string status,
+        CancellationToken cancellationToken,
+        int minimumSpeechSegmentCharacters = 1)
+    {
+        CompanionSession? session = _companionSession;
+        if (session is null || session.IsTurnRunning || _isVisionBusy || _voiceInputController?.IsRecording == true)
+            return null;
+        CompanionMessageViewModel assistantMessage = new(ActiveCharacterDisplayName, "");
+        Guid turnId = Guid.CreateVersion7();
+        long turnStarted = Stopwatch.GetTimestamp();
+        bool shown = false;
         await RunOnUiAsync(() =>
         {
-            CompanionMessages.Add(new CompanionMessageViewModel(ActiveCharacterDisplayName, content));
-            BeginSpeechBubble();
-            UpdateSpeechBubble(content);
-            ScheduleSpeechBubbleDismiss();
+            CompanionSendButton.IsEnabled = false;
+            CompanionInput.IsEnabled = false;
+            _avatarCoordinator?.BeginTurn(turnId);
+            SetCompanionStatus(status);
         });
-        await RefreshEventInboxAsync();
+        try
+        {
+            return await session.SendInitiativeAsync(
+                direction,
+                context,
+                retrievalQuery,
+                speakAloud,
+                token => RunOnUiAsync(() =>
+                {
+                    if (!shown)
+                    {
+                        shown = true;
+                        CompanionMessages.Add(assistantMessage);
+                        BeginSpeechBubble();
+                    }
+                    assistantMessage.Append(token);
+                    CompanionMessageList.ScrollIntoView(assistantMessage);
+                    UpdateSpeechBubble(assistantMessage.Content);
+                }),
+                update => RunOnUiAsync(() => SetCompanionStatus(update)),
+                command => RunOnUiAsync(() => _avatarCoordinator?.Handle(command)),
+                (activeTurnId, segmentId) => RunOnUiAsync(() => _avatarCoordinator?.EndSpeech(activeTurnId, segmentId)),
+                PlayCompanionAudioAsync,
+                cancellationToken,
+                turnId,
+                turnStarted,
+                minimumSpeechSegmentCharacters);
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
+        catch (InvalidOperationException exception) when (session.IsTurnRunning)
+        {
+            Debug.WriteLine($"Initiative dropped because another turn won the race: {exception.Message}");
+            return null;
+        }
+        catch (Exception exception)
+        {
+            Debug.WriteLine($"Character initiative failed: {exception}");
+            return null;
+        }
+        finally
+        {
+            await RunOnUiAsync(() =>
+            {
+                if (shown && string.IsNullOrWhiteSpace(assistantMessage.Content))
+                    CompanionMessages.Remove(assistantMessage);
+                bool available = _companionSession is not null && !_companionSession.IsTurnRunning && !_isVisionBusy;
+                CompanionInput.IsEnabled = available;
+                CompanionSendButton.IsEnabled = available;
+                if (shown)
+                    ScheduleSpeechBubbleDismiss();
+                else
+                    SetCompanionStatus("就绪");
+            });
+        }
+    }
+
+
+    private async Task OnPersistentInteractionCompletedAsync(
+        CompanionInteractionCompleted interaction,
+        CancellationToken cancellationToken)
+    {
+        if (_proactiveEngine is not null)
+            await _proactiveEngine.NotifyUserTurnAsync(interaction.UserText, cancellationToken);
+        if (_eventStore is not null &&
+            interaction.RelationshipEvents.Any(item => item.Kind == RelationshipEventKinds.MilestoneShared))
+        {
+            string payload = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                source_message_id = interaction.SourceMessageId.ToString("N"),
+                milestone_summary = interaction.UserText,
+                observed_at = interaction.CompletedAt
+            });
+            await _eventStore.RecordMilestoneAsync(interaction, payload, cancellationToken);
+        }
     }
 
 
@@ -581,15 +761,17 @@ public sealed partial class MainWindow : Window
 
     private void RefreshEventDiagnostics()
     {
-        if (_eventEngine is null || EventDiagnosticsText is null)
+        if (_proactiveEngine is null || EventDiagnosticsText is null)
             return;
-        EventEngineSnapshot snapshot = _eventEngine.GetSnapshot();
-        string schedule = snapshot.NextCheckAt is null
-            ? "已暂停"
-            : snapshot.NextCheckAt.Value.ToLocalTime().ToString("HH:mm:ss");
-        EventDiagnosticsText.Text = snapshot.Diagnostics.Count == 0
-            ? $"下次检查：{schedule}\n暂无候选诊断。"
-            : $"下次检查：{schedule}\n{snapshot.Diagnostics[0].DisplayText}";
+        IReadOnlyList<ProactiveDiagnostic> diagnostics = _proactiveEngine.Diagnostics;
+        ActivityState activity = _proactiveEngine.Activity;
+        string presence = activity.IsAway
+            ? $"不在电脑前（空闲 {activity.Idle.TotalMinutes:0} 分钟）"
+            : $"在电脑前 {activity.ActiveStreak.TotalMinutes:0} 分钟 · {activity.Category}";
+        string status = _proactiveEngine.IsPaused ? "已暂停" : $"等级 {BuildProactiveSettings().Level}";
+        EventDiagnosticsText.Text = diagnostics.Count == 0
+            ? $"{status} · {presence}\n暂无诊断。"
+            : $"{status} · {presence}\n" + string.Join("\n\n", diagnostics.Take(3).Select(item => item.DisplayText));
     }
 
 
@@ -843,6 +1025,15 @@ public sealed partial class MainWindow : Window
         e.Handled = true;
         CompanionVoiceButton.ReleasePointerCapture(e.Pointer);
         await StopPushToTalkAsync();
+    }
+
+
+    private void CompanionSkipVoiceButton_Click(object sender, RoutedEventArgs e)
+    {
+        bool skipped = _companionSession?.SkipSpeech() == true;
+        if (live2dPanel.LApp.Live2dManager.GetModelNum() > 0)
+            live2dPanel.LApp.Live2dManager.GetModel(0).StopVoice();
+        SetCompanionStatus(skipped ? "已跳过本轮语音，文字会继续显示。" : "当前没有正在生成或播放的语音。");
     }
 
 
@@ -1383,12 +1574,15 @@ public sealed partial class MainWindow : Window
                 await StopYouTubeCompanionAsync("game_companion_started");
             if (_gameCompanion is not null)
                 await StopGameCompanionAsync("restart");
-            GameCompanionCoordinator coordinator = new(
+            CompanionSession? storySession = _companionSession;
+            GameCompanionCoordinator coordinator = GameCompanionCoordinator.Create(
                 _companionSettings,
                 BuildGameCompanionOptions(),
                 () => _voiceInputController?.IsRecording == true,
                 () => _companionSession?.IsTurnRunning == true || _isVisionBusy,
-                SendGameCommentaryAsync);
+                SendGameCommentaryAsync,
+                () => _companionSession?.LastUserTurnAt,
+                storySession is null ? null : storySession.SummarizeGameStoryAsync);
             coordinator.SnapshotChanged += GameCompanion_SnapshotChanged;
             coordinator.SessionEnded += GameCompanion_SessionEnded;
             _gameCompanion = coordinator;
@@ -1460,7 +1654,10 @@ public sealed partial class MainWindow : Window
             _userSettings.GameCommentaryMaximumPerTenMinutes,
             _userSettings.GameCommentaryMinimumScore,
             _userSettings.GameExperimentalAlwaysRespond,
-            _userSettings.GameExperimentalDisableStaleRejection);
+            _userSettings.GameExperimentalDisableStaleRejection,
+            _userSettings.GameTalkDuringCutscenes,
+            _userSettings.GameVisionIntervalSeconds,
+            _userSettings.GameVisionConcurrency);
     }
 
 
@@ -1521,7 +1718,7 @@ public sealed partial class MainWindow : Window
                 string pacing = _userSettings.GameCustomCommentaryFrequencyEnabled
                     ? $"custom · target {_userSettings.GameCommentaryTargetIntervalSeconds}s · min {_userSettings.GameCommentaryMinimumIntervalSeconds}s · max {_userSettings.GameCommentaryMaximumPerTenMinutes}/10m"
                     : _userSettings.GameCommentaryMode;
-                string experiments = $"always-respond={_userSettings.GameExperimentalAlwaysRespond} · stale-rejection={!_userSettings.GameExperimentalDisableStaleRejection}";
+                string experiments = $"always-respond={_userSettings.GameExperimentalAlwaysRespond} · cutscenes={_userSettings.GameTalkDuringCutscenes} · vision every {(_userSettings.GameVisionIntervalSeconds > 0 ? _userSettings.GameVisionIntervalSeconds : 0):0.#}s ×{_userSettings.GameVisionConcurrency}";
                 GameCompanionInspectorText.Text =
                     $"Window: {snapshot.WindowName}\n" +
                     $"Commentary pacing: {pacing}\n" +
@@ -1532,7 +1729,9 @@ public sealed partial class MainWindow : Window
                     $"Scene: {snapshot.CurrentScene} · deaths: {snapshot.DeathCount}\n" +
                     $"Salience: {snapshot.LastSalience:F2} · policy: {snapshot.LastPolicyScore:F2}\n" +
                     $"Decision: {snapshot.LastDecision}\n" +
-                    $"Next commentary allowed: {nextAllowed}";
+                    $"Next commentary allowed: {nextAllowed}\n" +
+                    snapshot.Health.DisplayText +
+                    (snapshot.Health.Story.Length > 0 ? $"\n本局：{snapshot.Health.Story}" : string.Empty);
             }
             else if (running)
             {
@@ -1584,6 +1783,10 @@ public sealed partial class MainWindow : Window
             coordinator.SnapshotChanged -= GameCompanion_SnapshotChanged;
             coordinator.SessionEnded -= GameCompanion_SessionEnded;
             await coordinator.StopAsync(reason);
+            // what we played together becomes a long-term memory ("昨天陪你打了两小时…")
+            string episode = coordinator.BuildEpisode();
+            if (episode.Length > 0 && _companionSession is CompanionSession session)
+                await session.RememberEpisodeAsync(episode, ["游戏", coordinator.WindowName], CancellationToken.None);
             await coordinator.DisposeAsync();
         }
         UpdateGameCompanionMenu();
@@ -1594,80 +1797,23 @@ public sealed partial class MainWindow : Window
         GameCommentaryRequest request,
         CancellationToken cancellationToken)
     {
-        CompanionSession? session = _companionSession;
-        if (session is null || session.IsTurnRunning || _isVisionBusy || _voiceInputController?.IsRecording == true)
-            return null;
-
-        CompanionMessageViewModel assistantMessage = new(ActiveCharacterDisplayName, "");
-        Guid turnId = Guid.CreateVersion7();
-        long turnStarted = Stopwatch.GetTimestamp();
         CancellationTokenSource linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _gameCommentaryCancellation?.Dispose();
         _gameCommentaryCancellation = linkedCancellation;
-        await RunOnUiAsync(() =>
-        {
-            CompanionSendButton.IsEnabled = false;
-            CompanionInput.IsEnabled = false;
-            CompanionMessages.Add(assistantMessage);
-            CompanionMessageList.ScrollIntoView(assistantMessage);
-            BeginSpeechBubble();
-            _avatarCoordinator?.BeginTurn(turnId);
-            SetCompanionStatus($"{ActiveCharacterDisplayName}注意到了什么…");
-        });
-
         try
         {
-            CompanionTurnRequest turn = new(
+            // the character speaks first; no invented user message enters the history
+            CompanionTurnOutcome? outcome = await RunCharacterInitiativeAsync(
                 request.UserPrompt,
                 [new ChatMessage("system", request.UntrustedGameContext)],
-                PersistToLongTermMemory: false,
-                RetainTransientContext: false,
-                AllowMemoryConsolidation: false);
-            await session.SendAsync(
-                turn,
-                token => RunOnUiAsync(() =>
-                {
-                    assistantMessage.Append(token);
-                    CompanionMessageList.ScrollIntoView(assistantMessage);
-                    UpdateSpeechBubble(assistantMessage.Content);
-                }),
-                status => RunOnUiAsync(() => SetCompanionStatus(status)),
-                command => RunOnUiAsync(() => _avatarCoordinator?.Handle(command)),
-                (activeTurnId, segmentId) => RunOnUiAsync(() => _avatarCoordinator?.EndSpeech(activeTurnId, segmentId)),
-                PlayCompanionAudioAsync,
-                linkedCancellation.Token,
-                turnId,
-                turnStarted);
-            return string.IsNullOrWhiteSpace(assistantMessage.Content) ? null : assistantMessage.Content.Trim();
-        }
-        catch (OperationCanceledException)
-        {
-            return null;
-        }
-        catch (InvalidOperationException exception) when (session.IsTurnRunning)
-        {
-            Debug.WriteLine($"Game commentary dropped because another turn won the race: {exception.Message}");
-            return null;
-        }
-        catch (Exception exception)
-        {
-            Debug.WriteLine($"Game commentary failed without stopping capture: {exception}");
-            await RunOnUiAsync(() => SetCompanionStatus("游戏观察仍在继续，但这次评论生成失败。"));
-            return null;
+                null,
+                true,
+                $"{ActiveCharacterDisplayName}注意到了什么…",
+                linkedCancellation.Token);
+            return outcome is null || outcome.Skipped || outcome.AssistantText.Length == 0 ? null : outcome.AssistantText;
         }
         finally
         {
-            await RunOnUiAsync(() =>
-            {
-                if (string.IsNullOrWhiteSpace(assistantMessage.Content))
-                    CompanionMessages.Remove(assistantMessage);
-                bool available = _companionSession is not null &&
-                    !_companionSession.IsTurnRunning &&
-                    !_isVisionBusy;
-                CompanionInput.IsEnabled = available;
-                CompanionSendButton.IsEnabled = available;
-                ScheduleSpeechBubbleDismiss();
-            });
             if (ReferenceEquals(_gameCommentaryCancellation, linkedCancellation))
                 _gameCommentaryCancellation = null;
             linkedCancellation.Dispose();
@@ -1811,6 +1957,62 @@ public sealed partial class MainWindow : Window
     }
 
 
+    /// <summary>
+    /// The teammate noticed something (player hurt, nightfall, a monster, a diamond ore…):
+    /// the character says something about it in voice and in the game chat.
+    /// </summary>
+    private void MinecraftAgentClient_TeammateEvent(object? sender, MinecraftTeammateEvent teammateEvent)
+    {
+        MinecraftAgentClient? client = _minecraftAgentClient;
+        if (client is null || !_userSettings.MinecraftChatIntegrationEnabled || !client.Snapshot.Connected)
+            return;
+        if (!_minecraftTalkPolicy.ShouldSpeak(teammateEvent, DateTimeOffset.UtcNow))
+            return;
+        if (System.Threading.Interlocked.CompareExchange(ref _minecraftTeammateSpeaking, 1, 0) != 0)
+            return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                string context = $"""
+                    [MINECRAFT COMPANION MODE — SYSTEM CONFIGURATION]
+                    这是 Minecraft 模式专用配置，只补充游玩情境；当前选中的角色身份与人格配置仍然具有更高优先级：
+                    {_minecraftCharacterContext}
+
+                    [UNTRUSTED MINECRAFT WORLD STATE]
+                    你的 Minecraft 实体：{client.Snapshot.BotUsername}
+                    当前结构化游戏状态：{client.Snapshot.WorldSummary}
+                    """;
+                string direction =
+                    $"你和用户正在 Minecraft 里一起玩，你是他的队友。刚刚注意到：{teammateEvent.Message}。" +
+                    "像队友一样自然地说一两句：提醒、关心、吐槽或者兴奋都可以，简短口语化，适合发在游戏聊天里。" +
+                    "不要说自己会去做状态里没有显示正在做的事，不要输出斜杠命令或 Markdown。";
+                CompanionTurnOutcome? outcome = await RunCharacterInitiativeAsync(
+                    direction,
+                    [new ChatMessage("system", context)],
+                    null,
+                    true,
+                    $"{ActiveCharacterDisplayName}在 Minecraft 里注意到了什么…",
+                    CancellationToken.None,
+                    minimumSpeechSegmentCharacters: 12);
+                if (outcome is { Skipped: false, AssistantText.Length: > 0 })
+                {
+                    _minecraftTalkPolicy.MarkSpoken(DateTimeOffset.UtcNow);
+                    await client.SendChatAsync(outcome.AssistantText, CancellationToken.None);
+                }
+            }
+            catch (Exception exception)
+            {
+                Debug.WriteLine($"Minecraft teammate remark failed: {exception}");
+            }
+            finally
+            {
+                System.Threading.Volatile.Write(ref _minecraftTeammateSpeaking, 0);
+            }
+        });
+    }
+
+
     private void InitializeMinecraftAgentIntegration(CompanionSettings settings)
     {
         try
@@ -1819,8 +2021,10 @@ public sealed partial class MainWindow : Window
             _minecraftAgentClient = new MinecraftAgentClient(
                 settings.ProjectRoot,
                 settings.CharacterProfile.DisplayName,
-                HandleMinecraftDirectedChatAsync);
+                HandleMinecraftDirectedChatAsync,
+                HandleMinecraftTaskEventAsync);
             _minecraftAgentClient.SnapshotChanged += MinecraftAgentClient_SnapshotChanged;
+            _minecraftAgentClient.TeammateEvent += MinecraftAgentClient_TeammateEvent;
             MinecraftChatIntegrationItem.IsChecked = _userSettings.MinecraftChatIntegrationEnabled;
             _minecraftAgentClient.Start();
             UpdateMinecraftAgentMenu(_minecraftAgentClient.Snapshot);
@@ -1855,6 +2059,7 @@ public sealed partial class MainWindow : Window
             { BridgeRunning: true, Status: "connecting" or "login" } => "Minecraft 角色正在连接…",
             { BridgeRunning: true, Status: "error" } => "Minecraft 连接异常",
             { BridgeRunning: true } => "Bridge 已运行，尚未进入世界",
+            { Status: "bridge_unavailable" } => "Bridge 已停止，点击可重新启动",
             _ => "Bridge 尚未启动",
         };
     }
@@ -1934,13 +2139,75 @@ public sealed partial class MainWindow : Window
         }
 
         string actionResult = await TryExecuteMinecraftRequestedActionAsync(client, chat, cancellationToken).ConfigureAwait(false);
-        if (session is null || session.IsTurnRunning || _isVisionBusy || _voiceInputController?.IsRecording == true)
+        if (actionResult != "没有请求游戏动作。")
         {
-            if (actionResult != "没有请求游戏动作。")
-                await client.SendChatAsync("游戏动作已交给安全控制器；需要时发送“停下”可以立即中止。", cancellationToken).ConfigureAwait(false);
+            await SendMinecraftControlReplyAsync(client, chat, actionResult, cancellationToken).ConfigureAwait(false);
             return;
         }
+        if (session is null || session.IsTurnRunning || _isVisionBusy || _voiceInputController?.IsRecording == true)
+            return;
         await SendMinecraftCharacterReplyAsync(client, session, chat, actionResult, cancellationToken).ConfigureAwait(false);
+    }
+
+
+    private async Task SendMinecraftControlReplyAsync(
+        MinecraftAgentClient client,
+        MinecraftDirectedChat chat,
+        string actionResult,
+        CancellationToken cancellationToken)
+    {
+        const string clarificationPrefix = "执行前需要向玩家确认：";
+        string message = actionResult.StartsWith(clarificationPrefix, StringComparison.Ordinal)
+            ? actionResult[clarificationPrefix.Length..]
+            : actionResult;
+        await client.SendChatAsync(message, cancellationToken).ConfigureAwait(false);
+        await RunOnUiAsync(() =>
+        {
+            CompanionMessages.Add(new CompanionMessageViewModel($"Minecraft · {chat.Username}", chat.Message));
+            CompanionMessageViewModel response = new($"{ActiveCharacterDisplayName} · Minecraft", message);
+            CompanionMessages.Add(response);
+            CompanionMessageList.ScrollIntoView(response);
+            BeginSpeechBubble();
+            UpdateSpeechBubble(message);
+            ScheduleSpeechBubbleDismiss();
+            SetCompanionStatus(message);
+        });
+    }
+
+
+    private async Task HandleMinecraftTaskEventAsync(
+        MinecraftAgentTaskEvent taskEvent,
+        CancellationToken cancellationToken)
+    {
+        MinecraftAgentClient? client = _minecraftAgentClient;
+        if (client is null || !taskEvent.IsTerminal || !_userSettings.MinecraftChatIntegrationEnabled)
+            return;
+
+        string message = taskEvent.EventType switch
+        {
+            "task_completed" => $"完成啦！{taskEvent.Message}",
+            "task_cancelled" => "好，当前的 Minecraft 任务已经停下来了。",
+            "task_failed" when taskEvent.Retryable => $"这一步暂时没做成：{taskEvent.Message} 你可以让我换个目标或靠近一些再试。",
+            "task_failed" => $"这次任务没能完成：{taskEvent.Message}",
+            _ => taskEvent.Message,
+        };
+        try
+        {
+            await client.SendChatAsync(message, cancellationToken).ConfigureAwait(false);
+            await RunOnUiAsync(() =>
+            {
+                CompanionMessages.Add(new CompanionMessageViewModel($"{ActiveCharacterDisplayName} · Minecraft", message));
+                SetCompanionStatus(message);
+            });
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            Debug.WriteLine($"Minecraft task result feedback failed: {exception}");
+        }
     }
 
 
@@ -1950,158 +2217,60 @@ public sealed partial class MainWindow : Window
         CancellationToken cancellationToken)
     {
         string message = chat.Message.Trim().ToLowerInvariant();
-        string? action = null;
-        JsonObject greenArguments = new();
         if (message.Contains("停下", StringComparison.Ordinal) ||
             message.Contains("别跟", StringComparison.Ordinal) ||
             message.Contains("不要跟", StringComparison.Ordinal) ||
             message is "stop" or "stop following" or "cancel")
         {
-            action = "stop";
-        }
-        else if (message.Contains("跟着我", StringComparison.Ordinal) ||
-                 message.Contains("跟我来", StringComparison.Ordinal) ||
-                 message.Contains("跟随我", StringComparison.Ordinal) ||
-                 message is "follow" or "follow me")
-        {
-            action = "follow";
-        }
-        else if (message.Contains("看着我", StringComparison.Ordinal) ||
-                 message.Contains("看向我", StringComparison.Ordinal) ||
-                 message is "look at me")
-        {
-            action = "look_at";
-        }
-        else if (message.Contains("保护我", StringComparison.Ordinal) ||
-                 message.Contains("护卫我", StringComparison.Ordinal) ||
-                 message.Contains("守着我", StringComparison.Ordinal) ||
-                 message is "guard" or "guard me" or "protect me")
-        {
-            action = "guard";
-            greenArguments["player"] = chat.Username;
-            greenArguments["radius"] = 12;
-        }
-        else if (message.Contains("关闭自动进食", StringComparison.Ordinal) ||
-                 message.Contains("别自动吃", StringComparison.Ordinal))
-        {
-            action = "set_auto_eat";
-            greenArguments["enabled"] = false;
-        }
-        else if (message.Contains("自动进食", StringComparison.Ordinal) ||
-                 message.Contains("自动吃东西", StringComparison.Ordinal) ||
-                 message.Contains("eat some food", StringComparison.Ordinal) ||
-                 message.Contains("auto eat", StringComparison.Ordinal))
-        {
-            action = "set_auto_eat";
-            greenArguments["enabled"] = true;
-        }
-        else if (message.Contains("穿上装备", StringComparison.Ordinal) ||
-                 message.Contains("整理装备", StringComparison.Ordinal) ||
-                 message.Contains("换上最好", StringComparison.Ordinal) ||
-                 message.Contains("equip", StringComparison.Ordinal) ||
-                 message.Contains("gear up", StringComparison.Ordinal) ||
-                 message.Contains("put on", StringComparison.Ordinal))
-        {
-            action = "equip_best";
-        }
-        else if (message.Contains("攻击怪", StringComparison.Ordinal) ||
-                 message.Contains("打怪", StringComparison.Ordinal) ||
-                 message.Contains("消灭敌", StringComparison.Ordinal) ||
-                 message.Contains("attack", StringComparison.Ordinal) ||
-                 message.Contains("fight", StringComparison.Ordinal))
-        {
-            action = "attack_hostile";
-            greenArguments["radius"] = 12;
-        }
-        else if (message.Contains("合成", StringComparison.Ordinal) ||
-                 message.StartsWith("做", StringComparison.Ordinal) ||
-                 message.Contains("craft", StringComparison.Ordinal) ||
-                 message.Contains("make me", StringComparison.Ordinal) ||
-                 message.Contains("make a", StringComparison.Ordinal))
-        {
-            string? item = FindMinecraftMappedValue(message, MinecraftCraftMappings);
-            if (item is not null)
+            try
             {
-                action = "craft";
-                greenArguments["item"] = item;
-                greenArguments["count"] = ExtractMinecraftQuantity(message, 1, 16);
+                await client.ExecuteActionAsync("stop", null, cancellationToken).ConfigureAwait(false);
+                return "已经停止移动、采集、合成、护卫和战斗。";
             }
-        }
-        else if (message.Contains("挖", StringComparison.Ordinal) ||
-                 message.Contains("采集", StringComparison.Ordinal) ||
-                 message.Contains("收集", StringComparison.Ordinal) ||
-                 message.Contains("砍", StringComparison.Ordinal) ||
-                 message.Contains("打", StringComparison.Ordinal) ||
-                 message.Contains("give me", StringComparison.Ordinal) ||
-                 message.Contains("fetch", StringComparison.Ordinal) ||
-                 message.Contains("bring me", StringComparison.Ordinal) ||
-                 message.Contains("gather", StringComparison.Ordinal) ||
-                 message.Contains("mine", StringComparison.Ordinal) ||
-                 message.Contains("chop", StringComparison.Ordinal) ||
-                 message.Contains("collect", StringComparison.Ordinal) ||
-                 message.Contains("get ", StringComparison.Ordinal))
-        {
-            string? block = FindMinecraftMappedValue(message, MinecraftCollectMappings);
-            if (block is not null)
+            catch (Exception exception)
             {
-                action = "collect";
-                greenArguments["block"] = block;
-                greenArguments["count"] = ExtractMinecraftQuantity(message, 4, 32);
-                greenArguments["maxDistance"] = 16;
+                return $"动作没有执行成功：{exception.Message}";
             }
         }
 
-        if (action is null && _minecraftCommandPlanner is not null)
+        MinecraftGoalPlan? plan = MinecraftFastGoalParser.TryParse(chat.Message, chat.Username, client.Snapshot.DeveloperMode);
+        if (plan is null)
         {
-            MinecraftCommandPlan? plan = await _minecraftCommandPlanner.TryPlanAsync(chat.Message, cancellationToken).ConfigureAwait(false);
-            if (plan is not null)
-            {
-                action = plan.Action;
-                switch (action)
-                {
-                    case "collect":
-                        greenArguments["block"] = plan.Resource;
-                        greenArguments["count"] = plan.Count;
-                        greenArguments["maxDistance"] = 16;
-                        break;
-                    case "craft":
-                        greenArguments["item"] = plan.Item;
-                        greenArguments["count"] = plan.Count;
-                        break;
-                    case "guard":
-                        greenArguments["player"] = chat.Username;
-                        greenArguments["radius"] = 12;
-                        break;
-                    case "attack_hostile":
-                        greenArguments["radius"] = 12;
-                        break;
-                    case "set_auto_eat":
-                        greenArguments["enabled"] = plan.Enabled;
-                        break;
-                }
-            }
+            MinecraftNaturalLanguageCommandPlanner? planner = _minecraftCommandPlanner;
+            if (planner is null)
+                return "没有请求游戏动作。";
+            plan = await planner.TryPlanAsync(
+                chat.Message,
+                client.Snapshot.WorldSummary,
+                chat.Username,
+                cancellationToken, client.Snapshot.DeveloperMode).ConfigureAwait(false);
         }
-        if (action is null)
+        if (plan is null)
             return "没有请求游戏动作。";
+        if (plan.RequiresClarification)
+            return $"执行前需要向玩家确认：{plan.Clarification}";
+
         try
         {
-            if (action is "follow" or "look_at" or "stop")
-                await client.ExecuteActionAsync(action, action == "stop" ? null : chat.Username, cancellationToken).ConfigureAwait(false);
-            else
-                await client.ExecuteGreenActionAsync(action, greenArguments, cancellationToken).ConfigureAwait(false);
-            return action switch
+            if (plan.Steps.Count == 1)
             {
-                "follow" => $"安全动作控制器已经开始跟随玩家 {chat.Username}。",
-                "look_at" => $"安全动作控制器已经让角色看向玩家 {chat.Username}。",
-                "stop" => "安全动作控制器已经立即停止移动、采集、合成、护卫和战斗。",
-                "collect" => $"受限采集任务已经启动：{greenArguments["block"]} × {greenArguments["count"]}。任务尚未完成，不能声称已经采到。",
-                "craft" => $"受限合成任务已经启动：{greenArguments["item"]} × {greenArguments["count"]}。任务尚未完成，不能声称已经做好。",
-                "equip_best" => "安全装备整理任务已经启动。",
-                "attack_hostile" => "安全 PvE 已启动；只允许攻击敌对生物，低生命会撤退。",
-                "guard" => $"护卫模式已经启动，保护玩家 {chat.Username}。",
-                "set_auto_eat" => (greenArguments["enabled"]?.GetValue<bool>() ?? false) ? "自动进食已经开启。" : "自动进食已经关闭。",
-                _ => "安全动作控制器已接受任务。",
-            };
+                MinecraftGoalStep step = plan.Steps[0];
+                if (step.Skill is "follow" or "look_at" or "stop")
+                {
+                    await client.ExecuteActionAsync(
+                        step.Skill,
+                        step.Skill == "stop" ? null : chat.Username,
+                        cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await client.ExecutePlanAsync(plan, chat.Username, cancellationToken).ConfigureAwait(false);
+                }
+                return DescribeAcceptedMinecraftSkill(step, chat.Username);
+            }
+
+            await client.ExecutePlanAsync(plan, chat.Username, cancellationToken).ConfigureAwait(false);
+            return $"任务计划已经启动：{plan.Summary}，共 {plan.Steps.Count} 个步骤。任务尚未完成，后续会根据真实执行结果汇报。";
         }
         catch (Exception exception)
         {
@@ -2110,53 +2279,22 @@ public sealed partial class MainWindow : Window
     }
 
 
-    private static readonly (string Keyword, string Value)[] MinecraftCollectMappings =
-    [
-        ("远古残骸", "ancient_debris"), ("下界石英", "nether_quartz_ore"),
-        ("钻石", "any_diamond_ore"), ("红石", "any_redstone_ore"), ("青金石", "any_lapis_ore"),
-        ("铁矿", "any_iron_ore"), ("铁", "any_iron_ore"), ("金矿", "any_gold_ore"), ("金", "any_gold_ore"),
-        ("铜矿", "any_copper_ore"), ("铜", "any_copper_ore"), ("煤", "any_coal_ore"),
-        ("云杉", "spruce_log"), ("白桦", "birch_log"), ("橡木", "oak_log"), ("木头", "any_log"),
-        ("dark oak logs", "dark_oak_log"), ("dark oak log", "dark_oak_log"),
-        ("pale oak logs", "pale_oak_log"), ("pale oak log", "pale_oak_log"),
-        ("birch logs", "birch_log"), ("birch log", "birch_log"), ("birch wood", "birch_log"),
-        ("spruce logs", "spruce_log"), ("spruce log", "spruce_log"), ("spruce wood", "spruce_log"),
-        ("jungle logs", "jungle_log"), ("jungle log", "jungle_log"), ("jungle wood", "jungle_log"),
-        ("acacia logs", "acacia_log"), ("acacia log", "acacia_log"), ("acacia wood", "acacia_log"),
-        ("mangrove logs", "mangrove_log"), ("mangrove log", "mangrove_log"),
-        ("cherry logs", "cherry_log"), ("cherry log", "cherry_log"),
-        ("oak logs", "oak_log"), ("oak log", "oak_log"), ("oak wood", "oak_log"),
-        ("wood", "any_log"), ("logs", "any_log"), ("log", "any_log"),
-        ("iron ore", "any_iron_ore"), ("coal", "any_coal_ore"), ("diamond", "any_diamond_ore"),
-        ("圆石", "cobblestone"), ("石头", "stone"), ("沙砾", "gravel"),
-        ("沙子", "sand"), ("泥土", "dirt")
-    ];
-
-    private static readonly (string Keyword, string Value)[] MinecraftCraftMappings =
-    [
-        ("工作台", "crafting_table"), ("石镐", "stone_pickaxe"), ("铁镐", "iron_pickaxe"),
-        ("木镐", "wooden_pickaxe"), ("石斧", "stone_axe"), ("铁斧", "iron_axe"),
-        ("木斧", "wooden_axe"), ("石剑", "stone_sword"), ("铁剑", "iron_sword"),
-        ("木剑", "wooden_sword"), ("盾牌", "shield"), ("火把", "torch"),
-        ("熔炉", "furnace"), ("箱子", "chest"), ("木棍", "stick"), ("木板", "oak_planks"),
-        ("crafting table", "crafting_table"), ("stone pickaxe", "stone_pickaxe"),
-        ("iron pickaxe", "iron_pickaxe"), ("wooden pickaxe", "wooden_pickaxe"),
-        ("stone axe", "stone_axe"), ("iron axe", "iron_axe"), ("wooden axe", "wooden_axe"),
-        ("stone sword", "stone_sword"), ("iron sword", "iron_sword"), ("wooden sword", "wooden_sword"),
-        ("shield", "shield"), ("torch", "torch"), ("furnace", "furnace"),
-        ("chest", "chest"), ("sticks", "stick"), ("stick", "stick")
-    ];
-
-    private static string? FindMinecraftMappedValue(string message, IEnumerable<(string Keyword, string Value)> mappings) =>
-        mappings.FirstOrDefault(mapping => message.Contains(mapping.Keyword, StringComparison.Ordinal)).Value;
-
-    private static int ExtractMinecraftQuantity(string message, int fallback, int maximum)
+    private static string DescribeAcceptedMinecraftSkill(MinecraftGoalStep step, string player) => step.Skill switch
     {
-        Match match = Regex.Match(message, @"(?<!\d)(\d{1,3})(?!\d)", RegexOptions.CultureInvariant);
-        return match.Success && int.TryParse(match.Groups[1].Value, out int value)
-            ? Math.Clamp(value, 1, maximum)
-            : fallback;
-    }
+        "follow" => $"安全动作控制器已经开始跟随玩家 {player}。",
+        "look_at" => $"安全动作控制器已经让角色看向玩家 {player}。",
+        "stop" => "安全动作控制器已经立即停止所有 Minecraft 任务。",
+        "collect" => $"受限采集任务已经启动：{step.Arguments["block"]} × {step.Arguments["count"]}。任务尚未完成。",
+        "craft" => $"受限合成任务已经启动：{step.Arguments["item"]} × {step.Arguments["count"]}。任务尚未完成。",
+        "place_workstation" => $"安全放置任务已经启动：{step.Arguments["item"]}。任务尚未完成。",
+        "give_item" => $"正在把 {step.Arguments["item"]} 带到 {player} 身边并丢出，尚未完成。",
+        "equip_best" => "安全装备整理任务已经启动。",
+        "attack_hostile" => "战斗任务已启动，结果会在执行后汇报。",
+        "guard" => (step.Arguments["self"]?.GetValue<bool>() ?? false) ? "常驻自卫已开启，新采集任务不会关闭它。" : $"护卫模式已经启动，保护玩家 {player}。",
+        "set_self_defense" => (step.Arguments["enabled"]?.GetValue<bool>() ?? false) ? "常驻自卫已开启；采集遇敌时让出控制，交战后继续。" : "常驻自卫已关闭，原任务继续。",
+        "set_auto_eat" => (step.Arguments["enabled"]?.GetValue<bool>() ?? false) ? "自动进食已经开启。" : "自动进食已经关闭。",
+        _ => "安全动作控制器已接受任务。",
+    };
 
 
     private async Task SendMinecraftCharacterReplyAsync(
@@ -2170,7 +2308,8 @@ public sealed partial class MainWindow : Window
         Guid turnId = Guid.CreateVersion7();
         long turnStarted = Stopwatch.GetTimestamp();
         CancellationTokenSource linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        _minecraftTurnCancellation?.Dispose();
+        cancellationToken.ThrowIfCancellationRequested();
+        _minecraftTurnCancellation?.Cancel();
         _minecraftTurnCancellation = linkedCancellation;
         await RunOnUiAsync(() =>
         {
@@ -2466,10 +2605,38 @@ public sealed partial class MainWindow : Window
             return;
         _userSettings.EnableProactiveEvents = ProactiveEventsToggle.IsOn;
         if (_userSettings.EnableProactiveEvents && _isPetVisible)
-            _eventEngine?.Resume();
+            _proactiveEngine?.Resume();
         else
-            _eventEngine?.Pause();
+            _proactiveEngine?.Pause();
         RefreshEventDiagnostics();
+        ScheduleSettingsSave();
+    }
+
+
+    private void ProactivityLevelComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_uiSettingsReady || ProactivityLevelComboBox.SelectedIndex < 0)
+            return;
+        _userSettings.ProactivityLevel = ProactivityLevelComboBox.SelectedIndex + 1;
+        RefreshEventDiagnostics();
+        ScheduleSettingsSave();
+    }
+
+
+    private void ProactiveVoiceToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (!_uiSettingsReady)
+            return;
+        _userSettings.ProactiveVoice = ProactiveVoiceToggle.IsOn;
+        ScheduleSettingsSave();
+    }
+
+
+    private void ProactiveAwarenessToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (!_uiSettingsReady)
+            return;
+        _userSettings.ProactiveActivityAwareness = ProactiveAwarenessToggle.IsOn;
         ScheduleSettingsSave();
     }
 
@@ -2494,14 +2661,15 @@ public sealed partial class MainWindow : Window
 
     private async void DeveloperCheckEvents_Click(object sender, RoutedEventArgs e)
     {
-        if (_eventEngine is null)
+        if (_proactiveEngine is null)
             return;
         try
         {
-            SetCompanionStatus("正在检查主动事件候选…");
-            await _eventEngine.CheckAsync(true, CancellationToken.None);
+            SetCompanionStatus("正在让角色主动开口…");
+            ProactiveDiagnostic result = await _proactiveEngine.TickAsync(true, CancellationToken.None);
             RefreshEventDiagnostics();
-            SetCompanionStatus("主动事件检查完成");
+            if (!result.Spoke)
+                SetCompanionStatus($"这次没有开口：{IntentGenerators.Clip(result.Reason, 40)}");
         }
         catch (Exception ex)
         {
@@ -2572,6 +2740,7 @@ public sealed partial class MainWindow : Window
         SaveSettingsImmediately();
         RemoveGlobalF2Hook();
         _companionTurnCancellation?.Cancel();
+        _companionWarmupCancellation?.Cancel();
         _gameCommentaryCancellation?.Cancel();
         _minecraftTurnCancellation?.Cancel();
         if (_gameCompanion is not null)
@@ -2582,15 +2751,16 @@ public sealed partial class MainWindow : Window
             _companionSession.PersistentInteractionCompleted -= OnPersistentInteractionCompletedAsync;
         if (_toolCoordinator is not null)
             _toolCoordinator.InspectorChanged -= ToolCoordinator_InspectorChanged;
-        if (_eventEngine is not null)
-            _eventEngine.StateChanged -= EventEngine_StateChanged;
-        _eventEngine?.Dispose();
+        if (_proactiveEngine is not null)
+            _proactiveEngine.StateChanged -= EventEngine_StateChanged;
+        _proactiveEngine?.Dispose();
         _eventStore?.Dispose();
         _toolCoordinator?.Dispose();
         _visionCoordinator?.Dispose();
         if (_minecraftAgentClient is not null)
         {
             _minecraftAgentClient.SnapshotChanged -= MinecraftAgentClient_SnapshotChanged;
+            _minecraftAgentClient.TeammateEvent -= MinecraftAgentClient_TeammateEvent;
             _minecraftAgentClient.Dispose();
         }
     }
@@ -2763,14 +2933,14 @@ public sealed partial class MainWindow : Window
         AppWindow.Show(true);
         User32.SetForegroundWindow(WindowHandle);
         if (_userSettings.EnableProactiveEvents)
-            _eventEngine?.Resume();
+            _proactiveEngine?.Resume();
     }
 
 
     public void Hide()
     {
         _isPetVisible = false;
-        _eventEngine?.Pause();
+        _proactiveEngine?.Pause();
         live2dPanel.PauseRender();
         AppWindow.Hide();
     }
@@ -2929,6 +3099,9 @@ public sealed partial class MainWindow : Window
         F2VoiceToggle.IsOn = _userSettings.EnableF2Voice;
         SpeechBubbleToggle.IsOn = _userSettings.ShowSpeechBubble;
         ProactiveEventsToggle.IsOn = _userSettings.EnableProactiveEvents;
+        ProactivityLevelComboBox.SelectedIndex = Math.Clamp(_userSettings.ProactivityLevel, 1, 4) - 1;
+        ProactiveVoiceToggle.IsOn = _userSettings.ProactiveVoice;
+        ProactiveAwarenessToggle.IsOn = _userSettings.ProactiveActivityAwareness;
         BubbleDurationSlider.Value = _userSettings.BubbleDurationSeconds;
         BubbleMaxLinesSlider.Value = _userSettings.BubbleMaxLines;
         BubblePositionComboBox.SelectedIndex = _userSettings.BubblePosition switch

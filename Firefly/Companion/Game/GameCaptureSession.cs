@@ -11,7 +11,7 @@ using Windows.Storage.Streams;
 
 namespace Firefly.Companion.Game;
 
-internal sealed class GameCaptureSession : IAsyncDisposable
+internal sealed class GameCaptureSession : IGameFrameSource
 {
     private sealed record PendingFrame(Direct3D11CaptureFrame Frame, long FrameId, DateTimeOffset CapturedAt);
 
@@ -40,6 +40,7 @@ internal sealed class GameCaptureSession : IAsyncDisposable
     private long _droppedFrames;
     private long _analyzedFrames;
     private long _selectedFrames;
+    private long _lastFrameTicks;
 
     public GameCaptureSession(string sessionId, GameCompanionDiagnostics diagnostics)
     {
@@ -56,6 +57,75 @@ internal sealed class GameCaptureSession : IAsyncDisposable
     public long SelectedFrames => Interlocked.Read(ref _selectedFrames);
     public double CaptureFramesPerSecond => CapturedFrames / Math.Max(0.001, _runtime.Elapsed.TotalSeconds);
     public double AnalysisFramesPerSecond => AnalyzedFrames / Math.Max(0.001, _runtime.Elapsed.TotalSeconds);
+
+    public DateTimeOffset? LastFrameAt
+    {
+        get
+        {
+            long ticks = Interlocked.Read(ref _lastFrameTicks);
+            return ticks == 0 ? null : new DateTimeOffset(ticks, TimeSpan.Zero);
+        }
+    }
+
+    /// <summary>
+    /// Rebuilds device, frame pool and capture session for the same window. Windows Graphics
+    /// Capture sends no frames for an unchanged screen, so a refresh also yields a current frame.
+    /// </summary>
+    public async Task<bool> RefreshAsync()
+    {
+        await _stopGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            GraphicsCaptureItem? item = _captureItem;
+            if (item is null || !_acceptFrames)
+                return false;
+            _recreating = true;
+            try
+            {
+                Direct3D11CaptureFramePool? oldPool = _framePool;
+                GraphicsCaptureSession? oldSession = _captureSession;
+                CanvasDevice? oldDevice = _canvasDevice;
+                if (oldPool is not null)
+                    oldPool.FrameArrived -= OnFrameArrived;
+                oldSession?.Dispose();
+                oldPool?.Dispose();
+                oldDevice?.Dispose();
+                Interlocked.Exchange(ref _latestFrame, null)?.Frame.Dispose();
+
+                _width = Math.Max(1, item.Size.Width);
+                _height = Math.Max(1, item.Size.Height);
+                _canvasDevice = new CanvasDevice();
+                _framePool = Direct3D11CaptureFramePool.CreateFreeThreaded(
+                    _canvasDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, item.Size);
+                _captureSession = _framePool.CreateCaptureSession(item);
+                try
+                {
+                    if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
+                        _captureSession.IsCursorCaptureEnabled = false;
+                }
+                catch
+                {
+                }
+                _framePool.FrameArrived += OnFrameArrived;
+                _captureSession.StartCapture();
+                _diagnostics.Write("capture_refreshed", _sessionId, new { width = _width, height = _height });
+                return true;
+            }
+            catch (Exception exception)
+            {
+                _diagnostics.Write("capture_refresh_failed", _sessionId, new { error = exception.Message });
+                return false;
+            }
+            finally
+            {
+                _recreating = false;
+            }
+        }
+        finally
+        {
+            _stopGate.Release();
+        }
+    }
 
     public Task StartAsync(GraphicsCaptureItem item, CancellationToken cancellationToken)
     {
@@ -179,6 +249,7 @@ internal sealed class GameCaptureSession : IAsyncDisposable
             if (frame is null)
                 return;
             long frameId = Interlocked.Increment(ref _capturedFrames);
+            Interlocked.Exchange(ref _lastFrameTicks, DateTimeOffset.UtcNow.UtcTicks);
             if (!_acceptFrames || _paused || _recreating)
             {
                 Interlocked.Increment(ref _droppedFrames);

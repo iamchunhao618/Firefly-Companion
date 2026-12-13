@@ -63,6 +63,8 @@ test('controller keeps navigation safe and rejects non-allowlisted direct action
   assert.equal(controller.getState().status, 'ready')
   assert.equal(fakeBot.pathfinder.movements.canDig, false)
   assert.equal(fakeBot.pathfinder.movements.scafoldingBlocks.length, 0)
+  assert.equal(fakeBot.pathfinder.thinkTimeout, 5000)
+  assert.equal(fakeBot.pathfinder.searchRadius, 96)
 
   await controller.performAction({ type: 'say', message: '你好！' })
   assert.deepEqual(fakeBot.messages, ['你好！'])
@@ -72,8 +74,15 @@ test('controller keeps navigation safe and rejects non-allowlisted direct action
   assert.equal(fakeBot.pathfinder.goal.range, 3)
   assert.equal(fakeBot.pathfinder.dynamic, true)
   assert.equal(controller.getState().currentAction.player, 'Atria')
+  await controller.performAction({ type: 'execute_plan', steps: [{ skill: 'set_self_defense', args: { enabled: true } }] })
+  assert.equal(controller.getState().currentAction.type, 'follow')
+  assert.equal(controller.getState().world.selfDefense.enabled, true)
+  await controller.performAction({ type: 'set_self_defense', enabled: false })
+  assert.equal(controller.getState().currentAction.type, 'follow')
+  assert.equal(controller.getState().world.selfDefense.enabled, false)
 
   await controller.performAction({ type: 'set_auto_eat', enabled: true })
+  await waitFor(() => controller.getState().currentAction === null)
   assert.equal(controller.getState().currentAction, null)
   assert.equal(fakeBot.pathfinder.goal, null)
 
@@ -83,6 +92,22 @@ test('controller keeps navigation safe and rejects non-allowlisted direct action
   assert.equal(fakeBot.pathfinder.goal, null)
   assert.equal(controller.getState().currentAction, null)
   await assert.rejects(controller.performAction({ type: 'attack', player: 'Atria' }), /不在实验版白名单/)
+
+  await controller.performAction({ type: 'guard', player: 'Atria', self: true })
+  await waitFor(() => controller.getState().currentAction === null)
+  assert.equal(controller.getState().world.selfDefense.enabled, true)
+  await controller.performAction({ type: 'follow', player: 'Atria' })
+  assert.equal(controller.getState().currentAction.type, 'follow')
+  assert.equal(controller.getState().taskHistory.at(-1).status, 'succeeded')
+  assert.equal(controller.getState().world.selfDefense.enabled, true)
+  await assert.rejects(controller.setDeveloperMode('true'), /布尔值/)
+  await controller.setDeveloperMode(true)
+  assert.equal(controller.getState().developerMode, true)
+  assert.equal(fakeBot.pathfinder.movements.canDig, true)
+  assert.equal(controller.getState().currentAction, null)
+  await controller.setDeveloperMode(false)
+  assert.equal(fakeBot.pathfinder.movements.canDig, false)
+  assert.equal(controller.getState().developerMode, false)
 
   await controller.disconnect()
   assert.equal(fakeBot.quitCalled, true)
@@ -142,4 +167,12 @@ function vector (x, y, z) {
 
 function fakePathfinder () {
   return { setGoal () {}, setMovements () {}, isMoving: () => false }
+}
+
+async function waitFor (condition, timeout = 2000) {
+  const deadline = Date.now() + timeout
+  while (!condition()) {
+    if (Date.now() >= deadline) throw new Error('Timed out waiting for controller state.')
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
 }

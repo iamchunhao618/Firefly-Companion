@@ -1,0 +1,59 @@
+// 主动互动引擎的细节参数。桌宠设置页和 Relationship Lab 只调整「主动性等级」等常用开关；
+// 这里是更细的规则。可以只写想改的键，缺省的键使用代码里的默认值。修改后重启桌宠生效。
+{
+  // 每隔多少秒检查一次（只读系统空闲时间和前台窗口，不调用 LLM）
+  "tick_seconds": 30,
+  // 多久没有键盘鼠标操作算「不在电脑前」
+  "away_minutes": 12,
+  // 回到电脑前之后，几分钟内算「刚回来」
+  "return_window_minutes": 4,
+  // 连续在电脑前多久后提醒休息
+  "focus_break_minutes": 90,
+  // 聊着聊着安静下来，几分钟到几分钟之间可以接着话题补一句
+  "lull_min_minutes": 4,
+  "lull_max_minutes": 20,
+  // 多久没说话后，角色可以自己开个话头（专注工作时加倍）
+  "quiet_share_after_minutes": 45,
+  // 主动说完一句后等待回应的时间；超过且用户仍在操作电脑才算「被忽略」
+  "reply_window_minutes": 8,
+  // 问了问题没回应，多久后可以轻声补一句（仅活跃、话痨等级）
+  "follow_up_after_minutes": 3,
+  // 用户刚说完话的几分钟内不主动插话
+  "after_user_turn_minutes": 2,
+  // 角色选择不开口（[SKIP]）后，多久再重新评估
+  "retry_after_skip_minutes": 6,
+  // 连续被忽略时，间隔每次乘以这个系数，最多乘到上限
+  "ignore_backoff_factor": 1.6,
+  "ignore_backoff_max": 4,
+  // 说「别打扰我 / 先别说话」后暂停多久
+  "snooze_minutes": 60,
+  // 深夜关心是否可以在静默时间内出现（仅当用户仍在操作电脑）
+  "late_night_overrides_quiet_hours": true,
+
+  // 各主动性等级：两次主动之间的最短间隔、每日上限、话题分数门槛、是否允许没回应时轻声追问
+  "levels": {
+    "1": { "min_gap_minutes": 90, "daily_cap": 6, "score_threshold": 0.70, "follow_up_nudge": false },
+    "2": { "min_gap_minutes": 35, "daily_cap": 14, "score_threshold": 0.50, "follow_up_nudge": false },
+    "3": { "min_gap_minutes": 15, "daily_cap": 30, "score_threshold": 0.40, "follow_up_nudge": true },
+    "4": { "min_gap_minutes": 6, "daily_cap": 80, "score_threshold": 0.30, "follow_up_nudge": true }
+  },
+
+  // 各类话题：是否启用、分数权重、冷却时间（分钟）
+  "intents": {
+    "greeting": { "enabled": true, "weight": 1.0, "cooldown_minutes": 600 },
+    "welcome_back": { "enabled": true, "weight": 1.0, "cooldown_minutes": 30 },
+    "focus_break": { "enabled": true, "weight": 1.0, "cooldown_minutes": 80 },
+    "activity_curiosity": { "enabled": true, "weight": 1.0, "cooldown_minutes": 120 },
+    "conversation_lull": { "enabled": true, "weight": 1.0, "cooldown_minutes": 15 },
+    "memory_followup": { "enabled": true, "weight": 1.0, "cooldown_minutes": 90 },
+    "character_share": { "enabled": true, "weight": 1.0, "cooldown_minutes": 50 },
+    "time_lunch": { "enabled": true, "weight": 1.0, "cooldown_minutes": 600 },
+    "time_evening": { "enabled": true, "weight": 1.0, "cooldown_minutes": 600 },
+    "time_late_night": { "enabled": true, "weight": 1.0, "cooldown_minutes": 120 },
+    "followup_nudge": { "enabled": true, "weight": 1.0, "cooldown_minutes": 10 },
+    "preset": { "enabled": true, "weight": 1.0, "cooldown_minutes": 1 }
+  }
+
+  // 「categories」（程序名 / 窗口标题关键词 → 类别）、「snooze_phrases」「unsnooze_phrases」
+  // 也可以在这里覆盖；写了就会整体替换默认列表。默认列表见 Firefly/Companion/Proactive/ProactiveConfig.cs。
+}

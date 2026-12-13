@@ -51,6 +51,15 @@ internal sealed class UserSettings
 
     public double ProactiveAbsenceProbability { get; set; } = 0.18;
 
+    /// <summary>0 off, 1 quiet, 2 balanced (default), 3 lively, 4 very talkative.</summary>
+    public int ProactivityLevel { get; set; } = 2;
+
+    public bool ProactiveVoice { get; set; } = true;
+
+    public bool ProactiveActivityAwareness { get; set; } = true;
+
+    public bool ProactiveShareWindowTitles { get; set; }
+
     public string GameCommentaryMode { get; set; } = "Normal";
 
     public bool GameCustomCommentaryFrequencyEnabled { get; set; }
@@ -66,6 +75,15 @@ internal sealed class UserSettings
     public bool GameExperimentalAlwaysRespond { get; set; }
 
     public bool GameExperimentalDisableStaleRejection { get; set; }
+
+    /// <summary>React briefly during cutscenes and dialogue instead of staying silent.</summary>
+    public bool GameTalkDuringCutscenes { get; set; } = true;
+
+    /// <summary>Seconds between screen observations; 0 = by commentary mode (Quiet 15, Normal 8, Chatty 5).</summary>
+    public double GameVisionIntervalSeconds { get; set; }
+
+    /// <summary>Vision requests allowed in flight at once (1–4).</summary>
+    public int GameVisionConcurrency { get; set; } = 2;
 
     public bool GameBlockSpoilers { get; set; } = true;
 
@@ -112,6 +130,9 @@ internal sealed class UserSettings
         ProactiveQuietHoursEnd = NormalizeTime(ProactiveQuietHoursEnd, "08:00");
         ProactiveMemoryCallbackProbability = Math.Clamp(ProactiveMemoryCallbackProbability, 0, 1);
         ProactiveAbsenceProbability = Math.Clamp(ProactiveAbsenceProbability, 0, 1);
+        ProactivityLevel = Math.Clamp(ProactivityLevel, 0, 4);
+        GameVisionIntervalSeconds = GameVisionIntervalSeconds <= 0 ? 0 : Math.Clamp(GameVisionIntervalSeconds, 1, 120);
+        GameVisionConcurrency = Math.Clamp(GameVisionConcurrency, 1, 4);
         GameCommentaryMode = NormalizeGameCommentaryMode(GameCommentaryMode);
         GameCommentaryTargetIntervalSeconds = Math.Clamp(GameCommentaryTargetIntervalSeconds, 10, 600);
         GameCommentaryMinimumIntervalSeconds = Math.Clamp(

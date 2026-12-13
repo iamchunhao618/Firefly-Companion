@@ -103,6 +103,10 @@ internal static class CharacterProfileRegistry
                 GptSovitsPromptLang = Require(values, "gpt_sovits_prompt_lang", profilePath),
                 GptSovitsRefFree = ReadOptionalBool(values, "gpt_sovits_ref_free", false, profilePath),
                 GptSovitsSeed = RequireSeed(values, "gpt_sovits_seed", profilePath),
+                PersonaDirectory = values.TryGetValue("persona_directory", out string? personaDirectory) &&
+                    !string.IsNullOrWhiteSpace(personaDirectory)
+                        ? ResolveProjectRelative(projectRoot, personaDirectory.Trim())
+                        : null,
             };
             return true;
         }

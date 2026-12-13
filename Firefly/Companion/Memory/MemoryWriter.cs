@@ -41,22 +41,27 @@ internal interface IMemoryExtractionProvider
 /// </summary>
 internal sealed class MemoryWriter
 {
-    private readonly LongTermMemoryStore _store;
     private readonly IMemoryExtractionProvider _extractor;
     private readonly MemoryDiagnosticsLogger? _diagnostics;
     private readonly int _writeIntervalTurns;
+    private readonly V4.MemoryGraphStore? _graph;
+    private readonly string _perspective;
     private int _userTurnCount;
 
     public MemoryWriter(
         LongTermMemoryStore store,
         int writeIntervalTurns,
         IMemoryExtractionProvider? extractor = null,
-        MemoryDiagnosticsLogger? diagnostics = null)
+        MemoryDiagnosticsLogger? diagnostics = null,
+        V4.MemoryGraphStore? graph = null,
+        string perspective = "none")
     {
-        _store = store;
+        _ = store; // kept for constructor compatibility; messages are persisted by the caller
         _writeIntervalTurns = writeIntervalTurns;
         _extractor = extractor ?? new RuleBasedMemoryExtractionProvider();
         _diagnostics = diagnostics;
+        _graph = graph;
+        _perspective = perspective;
     }
 
     public Task<MemoryWriteResult> ConsolidateAsync(
@@ -69,19 +74,46 @@ internal sealed class MemoryWriter
         IReadOnlyList<string> recentConversation,
         CancellationToken cancellationToken)
     {
+        MemoryWriteResult result = await ConsolidateCoreAsync(sourceMessage, recentConversation, cancellationToken);
+        // Handled (written, skipped or rejected): a restart will not extract it again.
+        // A cancelled extraction (app closed mid-way) leaves the cursor behind so it is caught up.
+        if (_graph is not null && string.Equals(sourceMessage.Role, "user", StringComparison.Ordinal))
+        {
+            try
+            {
+                await _graph.AdvanceExtractionCursorAsync(sourceMessage.CreatedAt, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _diagnostics?.Record("extraction_cursor_failed", sourceMessage.Id, new Dictionary<string, object?> { ["message"] = ex.Message });
+            }
+        }
+        return result;
+    }
+
+    private async Task<MemoryWriteResult> ConsolidateCoreAsync(
+        PersistedMessage sourceMessage,
+        IReadOnlyList<string> recentConversation,
+        CancellationToken cancellationToken)
+    {
         if (!string.Equals(sourceMessage.Role, "user", StringComparison.Ordinal))
             return new(false, 0, 0);
+        if (_graph is null)
+        {
+            _diagnostics?.Record("extraction_skipped", sourceMessage.Id, new Dictionary<string, object?> { ["reason"] = "no_memory_graph" });
+            return new(false, 0, 0, "no_memory_graph");
+        }
 
+        // Every substantive user turn is extracted: v4 reconciliation de-duplicates,
+        // so no keyword gate is needed (the old one missed "记住这个…" and project
+        // changes in live testing). The interval still forces short turns through.
         _userTurnCount++;
-        bool importantEvent = IsImportantEvent(sourceMessage.Content);
-        bool memoryBearing = MemoryCanonicalizer.LooksLikeMemoryBearing(
-            sourceMessage.Content,
-            recentConversation);
+        bool substantive = sourceMessage.Content.Trim().Length >= 6;
         bool scheduled = _userTurnCount % _writeIntervalTurns == 0;
-        if (!importantEvent && !memoryBearing && !scheduled)
+        if (!substantive && !scheduled && !IsImportantEvent(sourceMessage.Content))
             return new(false, 0, 0);
 
-        IReadOnlyList<string> background = await _store.GetActiveSemanticBackgroundAsync(20, cancellationToken);
+        IReadOnlyList<string> background = await _graph.GetBackgroundFactsAsync(20, cancellationToken);
         MemoryExtractionResponse response = await _extractor.ExtractAsync(
             new MemoryExtractionRequest(sourceMessage.Content, recentConversation, background),
             cancellationToken);
@@ -102,25 +134,24 @@ internal sealed class MemoryWriter
         List<string> rejectionReasons = [];
         foreach (EpisodicMemoryCandidate candidate in extraction.Episodic)
         {
-            if (!MemoryCanonicalizer.TryNormalizeEpisodic(
-                    candidate,
-                    sourceMessage.Content,
-                    out EpisodicMemoryCandidate? normalized,
-                    out string normalizationReason))
+            // Strict durable events first, then any first-person statement (v4 decay absorbs noise).
+            if (!MemoryCanonicalizer.TryNormalizeEpisodicForGraph(candidate, sourceMessage.Content, out EpisodicMemoryCandidate normalized))
             {
                 rejectedCandidates++;
-                rejectionReasons.Add(normalizationReason);
+                rejectionReasons.Add("episodic_memory_is_not_a_first_person_statement");
                 _diagnostics?.Record("candidate_rejected", sourceMessage.Id, new Dictionary<string, object?>
                 {
                     ["provider"] = response.Provider,
                     ["model"] = response.Model,
                     ["kind"] = "episodic",
-                    ["reason"] = normalizationReason
+                    ["reason"] = "episodic_memory_is_not_a_first_person_statement"
                 });
                 continue;
             }
-            await _store.UpsertEpisodicAsync(normalized, sourceMessage.Id, cancellationToken);
-            episodicWrites++;
+            if (await IngestGraphAsync(
+                    graph => graph.IngestEpisodicAsync(normalized, sourceMessage.Id, sourceMessage.CreatedAt, _perspective, cancellationToken),
+                    sourceMessage.Id))
+                episodicWrites++;
         }
 
         int semanticWrites = 0;
@@ -145,8 +176,10 @@ internal sealed class MemoryWriter
                 });
                 continue;
             }
-            await _store.UpsertSemanticAsync(normalized, sourceMessage.Id, cancellationToken);
-            semanticWrites++;
+            if (await IngestGraphAsync(
+                    graph => graph.IngestSemanticAsync(normalized, sourceMessage.Id, sourceMessage.CreatedAt, cancellationToken),
+                    sourceMessage.Id))
+                semanticWrites++;
         }
         string? rejection = rejectionReasons.Count == 0 ? null : string.Join(';', rejectionReasons.Distinct());
         _diagnostics?.Record("extraction_complete", sourceMessage.Id, new Dictionary<string, object?>
@@ -169,6 +202,21 @@ internal sealed class MemoryWriter
             rejectedCandidates,
             response.Provider,
             response.Model);
+    }
+
+    /// <summary>Writes an accepted candidate into the memory graph (reconciled); returns false on failure.</summary>
+    private async Task<bool> IngestGraphAsync(Func<V4.MemoryGraphStore, Task<V4.MemoryReconcileOutcome>> ingest, Guid sourceMessageId)
+    {
+        try
+        {
+            await ingest(_graph!);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _diagnostics?.Record("v4_ingest_failed", sourceMessageId, new Dictionary<string, object?> { ["message"] = ex.Message });
+            return false;
+        }
     }
 
     private static bool IsImportantEvent(string text)

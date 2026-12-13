@@ -21,7 +21,7 @@ Minecraft 对话会额外加载 `config/minecraft/character.yaml` 作为游玩�
 - 把同一条角色回复写回 Minecraft 聊天；
 - 为离线角色安装 CustomSkinLoader 本地 PNG 皮肤。
 - 读取位置、生命、饱食、时间、天气、手持物品、背包、附近资源与实体；
-- 在 32 格和 32 个目标上限内采集白名单木材、基础方块与矿石；
+- 默认在 32 格、最多扩大到 64 格，并以 32 个目标为数量上限采集白名单木材、基础方块与矿石；
 - 使用已有材料合成白名单基础工具、火把、箱子、熔炉与盾牌；
 - 自动穿戴最佳护甲、选择最佳近战武器；
 - 安全食物白名单自动进食；
@@ -124,7 +124,7 @@ LocalSkin 只影响装有该模组和文件的客户端。多人 LAN 中，其�
 - 聊天最大 200 字符，并拒绝任何以 `/` 开头的服务器命令；
 - 动作只接受连接层和 Green 技能层显式列出的结构化白名单；
 - Pathfinder 设置 `canDig=false`，关闭 1×1 垫高、跑酷和脚手方块，并限制 64 格寻路搜索；
-- 采集只允许资源白名单、1–32 个和 4–32 格，不会沿途破坏障碍物；
+- 采集只允许资源白名单、1–32 个和 4–64 格；普通寻路不允许挖掘，只会显式破坏当前选中的白名单目标；
 - PvE 目标必须是固定敌对生物白名单；永不主动选择玩家、村民、宠物、盔甲架或其他中立实体；
 - 主动战斗生命阈值为 6，单次战斗 30 秒超时；护卫低生命时停止攻击并向被保护玩家撤退；
 - 自动进食只使用无负面效果的安全食物白名单；
@@ -134,7 +134,7 @@ LocalSkin 只影响装有该模组和文件的客户端。多人 LAN 中，其�
 
 ### 已知依赖审计结果
 
-`npm audit --omit=dev` 当前报告 11 个 moderate 级问题（0 high / 0 critical）。新增的采集、装备和 PvE 插件会各自继承 Mineflayer 依赖，因此审计数量增加，但根因仍集中在 Mineflayer 的认证依赖链：`minecraft-protocol → prismarine-auth/@azure/msal-node/yggdrasil → uuid`。公告涉及调用方主动传入 buffer 时的边界检查；项目代码没有直接调用该 API，目前也没有不破坏兼容性的自动修复，因此仍建议只在可信的私人或局域网服务器中使用。
+`npm audit --omit=dev` 当前报告 10 个 moderate 级问题（0 high / 0 critical）。`mineflayer-collectblock` 已因共享寻路配置和静默跳过目标的问题退出运行依赖，采集改用 Mineflayer 原生定点挖掘；剩余审计项仍集中在 Mineflayer 的认证依赖链：`minecraft-protocol → prismarine-auth/@azure/msal-node/yggdrasil → uuid`。项目代码没有直接调用公告中的相关 API，目前也没有不破坏兼容性的自动修复，因此仍建议只在可信的私人或局域网服务器中使用。
 
 npm 建议的 `--force` 修复会把 Mineflayer 错误降级到不兼容的 `1.4.0`，因此本 PoC 没有强制改写上游依赖。首轮应只连接你自己的本地 LAN 世界；在上游发布兼容更新或 Microsoft 登录路径经过专门验证前，不建议把本服务用于不受信任的公共服务器。
 
@@ -149,6 +149,11 @@ tools/MinecraftAgentBridge/
     validation.js
     agent-controller.js
     green-skills.js
+    task-protocol.js
+    task-orchestrator.js
+    skill-registry.js
+    world-state.js
+    skills/
     skin-manager.js
   public/
     index.html
@@ -158,6 +163,7 @@ tools/MinecraftAgentBridge/
 
 Firefly/Companion/Minecraft/
   MinecraftAgentClient.cs
+  MinecraftCommandPlanner.cs
 
 tools/MinecraftAgentIntegrationSmoke/
 
@@ -180,6 +186,8 @@ scripts/start_minecraft_companion.ps1
 - 皮肤 PNG 格式、CRC、尺寸、路径与模组检测；
 - HTTP 健康检查、页面加载和无 token API `403`；
 - C# 桌宠对本地 control 文件的发现、定向聊天过滤、回复回写与跟随动作。
+- V2 多步骤计划校验、顺序执行、取消以及结构化终态事件回传。
+- 常用工具的材料依赖展开、相邻工作台/熔炉放置、铁锭熔炼和背包后置条件验证。
 
 进入世界与基础控制已经由用户在真实 LAN 世界中验证。角色 LLM/TTS 回写与皮肤显示仍需要在更新后的桌宠和装有 CustomSkinLoader 的客户端中完成手工验证。
 
@@ -192,7 +200,9 @@ Minecraft Companion Coordinator
         ↓
 现有 Character.yaml + Relationship + LLM
         ├─ 角色台词 → GPT-SoVITS / Live2D
-        └─ 白名单动作 → Mineflayer Bridge
+        └─ GoalPlan → 白名单任务编排器 → 类型化技能 → Mineflayer Bridge
 ```
 
 最终角色语言只由现有 Firefly/March 7 pipeline 生成。Bridge 不持有 LLM API Key，也不生成角色台词；它只提供结构化状态和白名单动作。
+
+任务编排与事件协议的当前状态参见 [Minecraft AI 队友 V2 重构](minecraft-agent-v2-refactor.md)。

@@ -20,15 +20,12 @@ try {
     Invoke-DotnetStep @("run", "--project", "tools\RelationshipLabSmoke\RelationshipLabSmoke.csproj")
     Invoke-DotnetStep @("run", "--project", "tools\AvatarPhase3Smoke\AvatarPhase3Smoke.csproj", "--", "config\emotion_map.yaml")
     Invoke-DotnetStep @("run", "--project", "tools\AvatarPhase45Smoke\AvatarPhase45Smoke.csproj", "--", "config\emotion_map.yaml")
-    Invoke-DotnetStep @("run", "--project", "tools\MemoryPhase45Smoke\MemoryPhase45Smoke.csproj")
+    Invoke-DotnetStep @("run", "--project", "tools\MemoryV4Smoke\MemoryV4Smoke.csproj")
+    Invoke-DotnetStep @("run", "--project", "tools\PersonaSmoke\PersonaSmoke.csproj")
     Invoke-DotnetStep @("run", "--project", "tools\VisionPhase6Smoke\VisionPhase6Smoke.csproj")
     Invoke-DotnetStep @("run", "--project", "tools\RelationshipPhase7Smoke\RelationshipPhase7Smoke.csproj")
-    Invoke-DotnetStep @("run", "--project", "tools\EventPhase8Smoke\EventPhase8Smoke.csproj")
+    Invoke-DotnetStep @("run", "--project", "tools\ProactiveSmoke\ProactiveSmoke.csproj")
     Invoke-DotnetStep @("run", "--project", "tools\ToolsPhase9Smoke\ToolsPhase9Smoke.csproj")
-
-    $restartDatabase = Join-Path $env:TEMP ("firefly-phase45-restart-" + [guid]::NewGuid().ToString("N") + ".sqlite3")
-    Invoke-DotnetStep @("run", "--project", "tools\MemoryPhase2Smoke\MemoryPhase2Smoke.csproj", "--", "write", $restartDatabase)
-    Invoke-DotnetStep @("run", "--project", "tools\MemoryPhase2Smoke\MemoryPhase2Smoke.csproj", "--", "read", $restartDatabase)
 
     if (-not [string]::IsNullOrWhiteSpace($VoiceFixture)) {
         $resolvedFixture = (Resolve-Path -LiteralPath $VoiceFixture).Path

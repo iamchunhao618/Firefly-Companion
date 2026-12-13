@@ -71,6 +71,11 @@ internal sealed record CompanionSettings
     public int VisionMaxHeight { get; init; }
     public int VisionJpegQuality { get; init; }
     public int VisionTimeoutSeconds { get; init; }
+    /// <summary>Vision model for game / video watching (GAME_VISION_MODEL); blank = VISION_MODEL.</summary>
+    public string GameVisionModel { get; init; } = string.Empty;
+    /// <summary>Per-request timeout while watching games; short so one slow answer does not stall the session.</summary>
+    public int GameVisionTimeoutSeconds { get; init; } = 25;
+    public int GameVisionMaxTokens { get; init; } = 500;
     public int VisionMaxInputMb { get; init; }
     public int YouTubeObserverTimeoutSeconds { get; init; }
     public bool SearchEnabled { get; init; }
@@ -81,6 +86,13 @@ internal sealed record CompanionSettings
     public int WeatherTimeoutSeconds { get; init; }
     public int TtsStreamingMode { get; init; }
     public double Temperature { get; init; }
+    /// <summary>Always "v4" (memory graph). Kept for existing callers; the v3 engine was removed.</summary>
+    public string MemoryEngine { get; init; } = "v4";
+    /// <summary>Folder with the local bge-small-zh ONNX model; blank disables local embeddings.</summary>
+    public string MemoryLocalModelDirectory { get; init; } = "";
+    /// <summary>Characters of verbatim recent turns before older turns are folded into a summary.</summary>
+    public int ContextHistoryCharBudget { get; init; } = 6000;
+    public bool AffectEnabled { get; init; } = true;
 
     public bool IsLlmConfigured =>
         !string.IsNullOrWhiteSpace(FastLlmBaseUrl) &&
@@ -243,6 +255,9 @@ internal sealed record CompanionSettings
             VisionMaxHeight = ParseInt(Get("VISION_MAX_HEIGHT"), 1280, 320, 4096),
             VisionJpegQuality = ParseInt(Get("VISION_JPEG_QUALITY"), 85, 40, 100),
             VisionTimeoutSeconds = ParseInt(Get("VISION_TIMEOUT_SECONDS"), 60, 10, 300),
+            GameVisionModel = Get("GAME_VISION_MODEL"),
+            GameVisionTimeoutSeconds = ParseInt(Get("GAME_VISION_TIMEOUT_SECONDS"), 25, 5, 120),
+            GameVisionMaxTokens = ParseInt(Get("GAME_VISION_MAX_TOKENS"), 500, 200, 2000),
             VisionMaxInputMb = ParseInt(Get("VISION_MAX_INPUT_MB"), 20, 1, 100),
             YouTubeObserverTimeoutSeconds = ParseInt(Get("YOUTUBE_OBSERVER_TIMEOUT_SECONDS"), 240, 30, 900),
             SearchEnabled = ParseBool(Get("SEARCH_ENABLED", "true"), true),
@@ -252,7 +267,11 @@ internal sealed record CompanionSettings
             WeatherEnabled = ParseBool(Get("WEATHER_ENABLED", "true"), true),
             WeatherTimeoutSeconds = ParseInt(Get("WEATHER_TIMEOUT_SECONDS"), 15, 3, 60),
             TtsStreamingMode = ParseInt(Get("GPT_SOVITS_STREAMING_MODE"), 1, 0, 3),
-            Temperature = ParseDouble(Get("FAST_LLM_TEMPERATURE"), 0.8, 0, 2)
+            Temperature = ParseDouble(Get("FAST_LLM_TEMPERATURE"), 0.8, 0, 2),
+            MemoryEngine = "v4", // v3 retrieval was removed; MEMORY_ENGINE is ignored
+            MemoryLocalModelDirectory = Resolve(Get("MEMORY_LOCAL_EMBEDDING_DIR", ".runtime/models/bge-small-zh-v1.5")),
+            ContextHistoryCharBudget = ParseInt(Get("CONTEXT_HISTORY_CHAR_BUDGET"), 6000, 1500, 40000),
+            AffectEnabled = ParseBool(Get("AFFECT_ENABLED", "true"), true)
         };
     }
 

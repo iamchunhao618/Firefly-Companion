@@ -13,7 +13,7 @@ Firefly Companion 把 Live2D 桌宠、流式 LLM、GPT-SoVITS、Whisper、长期
 
 | 模块 | 当前能力 |
 | --- | --- |
-| 对话与语音 | 文字回复流式显示并分段合成语音；按住 `F2` 可用本机 Whisper 说话 |
+| 对话与语音 | 文字回复流式显示并分段合成语音；按住 `F2` 可用本机 Whisper 说话，也可单独跳过过长的本轮语音 |
 | Live2D 表现 | 回复可驱动表情、动作、音量嘴型；支持流萤与三月七角色 Profile |
 | 长期记忆 | 保存偏好、项目、兴趣和重要经历，并保留来源、版本与人工修正能力 |
 | 关系系统 | 熟悉度、信任和交流风格随长期互动缓慢变化 |
@@ -29,14 +29,23 @@ Firefly Companion 把 Live2D 桌宠、流式 LLM、GPT-SoVITS、Whisper、长期
 | 模式 | 做什么 | 安全边界 |
 | --- | --- | --- |
 | 游戏陪玩 | 观察用户选定的游戏窗口，在重要时刻进行简短、低频反应 | 只有“选择窗口 → 开始陪玩”后才捕获；不监听游戏音频、不控制游戏、不保存原始帧 |
-| Minecraft AI 队友 | 通过本机 Mineflayer Bridge 以第二玩家进入 Java Edition，执行跟随、采集、合成、进食和安全 PvE 等白名单动作 | 仅推荐自己的 LAN/私人服务器；拒绝任意脚本、服务器命令、玩家攻击和无限自主规划 |
+| Minecraft AI 队友 | 通过本机 Mineflayer Bridge 以第二玩家进入 Java Edition；常见明确指令本地快速响应，复杂自然语言再分解为有界的采集、合成、放置工作站、熔炼、装备和安全 PvE 步骤 | 仅推荐自己的 LAN/私人服务器；拒绝任意脚本、服务器命令、玩家攻击和无限自主规划 |
 | YouTube 陪看 | 用 OpenRouter Gemini 为公开视频建立稀疏时间轴，再按浏览器真实播放进度触发角色反应 | 只读取当前视频的必要播放状态；不读账号、评论、推荐列表或浏览历史；不主动控制播放 |
 
 详细说明：
 
 - [游戏陪玩集成说明](./docs/phase11a-game-companion.md)
 - [Minecraft AI 队友 PoC](./docs/minecraft-agent-poc.md)
+- [Minecraft AI 队友 V2 重构](./docs/minecraft-agent-v2-refactor.md)
+- [Minecraft 架构复审与自卫修复（2026-09-05）](./docs/minecraft-architecture-review-2026-09-05.md)：Mineflayer 与 LLM 的分工、日志根因、参考架构和下一阶段边界。
+- [常驻自卫与采集恢复](./docs/minecraft-reactive-defense.md)：自卫开关、遇敌暂停、保留剩余数量和当前限制。
 - [YouTube 陪看 PoC](./docs/youtube-companion-poc.md)
+
+### Minecraft Developer Mode
+
+Minecraft 控制页顶部可切换 Developer Mode：允许沿途挖路、搭路、普通方块放置和背包物品交付，采集搜索最多扩至 **128 格**，并放宽 PvE 的血量、装备和敌人数目限制。开启后可说“做一把木斧并给我”“保护自己”，也能用新任务替换当前任务。
+
+切换模式会停止当前任务；Bridge 重启后默认关闭。急停、超时和真实结果校验仍保留；更大的搜索范围只覆盖已加载区块，尚不支持通用建筑和容器管理。具体限制、日志位置与实机复测清单见 [V2 重构说明](./docs/minecraft-agent-v2-refactor.md)。
 
 ## 快速开始
 
@@ -90,11 +99,14 @@ GPT_SOVITS_URL=http://127.0.0.1:9880
 
 首次下载或加载本地模型需要一些时间。完整环境说明见 [Phase 0](./docs/phase-0-baseline.md) 与 [语音/启动器说明](./docs/phase-4-voice-input-launcher.md)。
 
+如果 Minecraft 控制页在电脑重启后打不开，重新运行“启动 Minecraft AI 队友实验”即可。桌面端会把无法访问的旧 Bridge 记录判定为已停止并重新启动；普通入口显示桌宠，只有文件名带“隐藏 Live2D”的入口会把它收进托盘。
+
 ## 30 秒操作说明
 
 - 左键或悬浮角色：显示精简工具栏；
 - 右键角色：打开聊天、语音、视觉、历史、记忆、设置和实验功能；
 - 按住 `F2`：说话；松开后自动转写并发送；
+- “跳过语音”：位于“按住 F2 说话”右侧，立即停止本轮语音；文字回复、记忆处理和正在执行的任务不受影响；
 - 聊天按钮：展开或收起侧边聊天栏；
 - 右键“给流萤看看”：分享图片、剪贴板、屏幕或窗口；
 - Relationship Lab：默认选中当前角色，可保存长期记忆、关系数值、主动事件规则及游戏/YouTube 陪伴频率。

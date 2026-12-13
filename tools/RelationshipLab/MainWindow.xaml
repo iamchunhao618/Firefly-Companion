@@ -89,275 +89,7 @@
         </Border>
 
         <TabControl Grid.Row="2" Margin="0,0,0,10">
-            <TabItem Header="关系状态">
-                <ScrollViewer VerticalScrollBarVisibility="Auto">
-                    <StackPanel Margin="12">
-                        <Border Style="{StaticResource Card}">
-                            <StackPanel>
-                                <DockPanel Margin="0,0,0,12">
-                                    <TextBlock FontSize="15" FontWeight="SemiBold" Text="关系维度" />
-                                    <TextBlock DockPanel.Dock="Right"
-                                               HorizontalAlignment="Right"
-                                               Foreground="{StaticResource SoftText}"
-                                               Text="可拖动滑块，也可直接输入小数" />
-                                </DockPanel>
-
-                                <Grid Margin="0,5">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="110" /><ColumnDefinition /><ColumnDefinition Width="72" /></Grid.ColumnDefinitions>
-                                    <TextBlock Style="{StaticResource MetricLabel}" ToolTip="熟悉程度：自然聊天与共同经历会逐步提高。上限 0.9。" Text="熟悉度" />
-                                    <Slider x:Name="FamiliaritySlider" Grid.Column="1" Minimum="0" Maximum="0.9" TickFrequency="0.01" ValueChanged="MetricSlider_ValueChanged" />
-                                    <TextBox x:Name="FamiliarityBox" Grid.Column="2" Tag="Familiarity" LostFocus="MetricBox_LostFocus" />
-                                </Grid>
-                                <Grid Margin="0,5">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="110" /><ColumnDefinition /><ColumnDefinition Width="72" /></Grid.ColumnDefinitions>
-                                    <TextBlock Style="{StaticResource MetricLabel}" ToolTip="信任程度：分享想法与可靠回应会逐步提高。上限 0.9。" Text="信任度" />
-                                    <Slider x:Name="TrustSlider" Grid.Column="1" Minimum="0" Maximum="0.9" TickFrequency="0.01" ValueChanged="MetricSlider_ValueChanged" />
-                                    <TextBox x:Name="TrustBox" Grid.Column="2" Tag="Trust" LostFocus="MetricBox_LostFocus" />
-                                </Grid>
-                                <Grid Margin="0,5">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="110" /><ColumnDefinition /><ColumnDefinition Width="72" /></Grid.ColumnDefinitions>
-                                    <TextBlock Style="{StaticResource MetricLabel}" ToolTip="舒适程度：对话自然、边界合适时会提高。上限 0.9。" Text="舒适度" />
-                                    <Slider x:Name="ComfortSlider" Grid.Column="1" Minimum="0" Maximum="0.9" TickFrequency="0.01" ValueChanged="MetricSlider_ValueChanged" />
-                                    <TextBox x:Name="ComfortBox" Grid.Column="2" Tag="Comfort" LostFocus="MetricBox_LostFocus" />
-                                </Grid>
-                                <Grid Margin="0,5">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="110" /><ColumnDefinition /><ColumnDefinition Width="72" /></Grid.ColumnDefinitions>
-                                    <TextBlock Style="{StaticResource MetricLabel}" ToolTip="轻松互动程度：玩笑、共同玩梗等会提高。上限 0.9。" Text="轻松感" />
-                                    <Slider x:Name="PlayfulnessSlider" Grid.Column="1" Minimum="0" Maximum="0.9" TickFrequency="0.01" ValueChanged="MetricSlider_ValueChanged" />
-                                    <TextBox x:Name="PlayfulnessBox" Grid.Column="2" Tag="Playfulness" LostFocus="MetricBox_LostFocus" />
-                                </Grid>
-                                <Grid Margin="0,5">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="110" /><ColumnDefinition /><ColumnDefinition Width="72" /></Grid.ColumnDefinitions>
-                                    <TextBlock Style="{StaticResource MetricLabel}" ToolTip="依恋倾向：有 14 天缓冲期，之后会随长期未互动缓慢下降。上限 0.75。" Text="依恋度" />
-                                    <Slider x:Name="AttachmentSlider" Grid.Column="1" Minimum="0" Maximum="0.75" TickFrequency="0.01" ValueChanged="MetricSlider_ValueChanged" />
-                                    <TextBox x:Name="AttachmentBox" Grid.Column="2" Tag="Attachment" LostFocus="MetricBox_LostFocus" />
-                                </Grid>
-
-                                <WrapPanel Margin="0,14,0,0">
-                                    <Button Click="NewUserPreset_Click" Content="新用户预设" />
-                                    <Button Click="EstablishedPreset_Click" Content="熟悉关系预设" />
-                                    <Button Click="MaximumPreset_Click" Content="最大值预设" />
-                                </WrapPanel>
-                            </StackPanel>
-                        </Border>
-
-                        <Border Style="{StaticResource Card}">
-                            <StackPanel>
-                                <TextBlock FontSize="15" FontWeight="SemiBold" Text="时间与统计" />
-                                <Grid Margin="0,10,0,0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="140" /><ColumnDefinition Width="100" />
-                                        <ColumnDefinition Width="140" /><ColumnDefinition Width="100" />
-                                        <ColumnDefinition />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock VerticalAlignment="Center" Text="累计互动次数" />
-                                    <TextBox x:Name="InteractionCountBox" Grid.Column="1" />
-                                    <TextBlock Grid.Column="2" Margin="18,0,0,0" VerticalAlignment="Center" Text="活跃天数" />
-                                    <TextBox x:Name="ActiveDaysBox" Grid.Column="3" />
-                                </Grid>
-                                <Grid Margin="0,10,0,0">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="220" /><ColumnDefinition Width="100" /><ColumnDefinition /></Grid.ColumnDefinitions>
-                                    <TextBlock VerticalAlignment="Center" Text="模拟距离上次互动的天数" />
-                                    <TextBox x:Name="DaysSinceInteractionBox" Grid.Column="1" Text="0" />
-                                    <CheckBox x:Name="NeverInteractedCheckBox" Grid.Column="2" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource SoftText}" Checked="NeverInteractedChanged" Unchecked="NeverInteractedChanged" Content="从未互动（不记录上次互动时间）" />
-                                </Grid>
-                            </StackPanel>
-                        </Border>
-
-                        <Border Style="{StaticResource Card}">
-                            <StackPanel>
-                                <DockPanel>
-                                    <TextBlock FontSize="15" FontWeight="SemiBold" Text="近期关系事件" />
-                                    <Button DockPanel.Dock="Right" Margin="0" Padding="9,4" Click="ClearEvents_Click" Content="清空" />
-                                </DockPanel>
-                                <ListBox x:Name="EventsList"
-                                         Height="120"
-                                         Margin="0,10,0,0"
-                                         Padding="6"
-                                         Background="#181B22"
-                                         BorderBrush="#465064"
-                                         Foreground="White" />
-                            </StackPanel>
-                        </Border>
-                    </StackPanel>
-                </ScrollViewer>
-            </TabItem>
-
-            <TabItem Header="Memory Lab">
-                <Grid Margin="12">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-
-                    <Border Style="{StaticResource Card}">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="2*" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel>
-                                <TextBlock x:Name="CurrentUnderstandingTitle" FontSize="16" FontWeight="SemiBold" Text="当前角色对你的认识" />
-                                <TextBlock x:Name="CurrentUnderstandingDescription" Margin="0,4,0,8" Foreground="{StaticResource SoftText}"
-                                           Text="这些是当前有效、可能进入下一轮对话上下文的长期认识。" />
-                                <ListBox x:Name="CurrentUnderstandingList" Height="112" Background="#181B22" BorderBrush="#465064" />
-                            </StackPanel>
-                            <StackPanel Grid.Column="1" Margin="18,0,0,0">
-                                <TextBlock FontSize="15" FontWeight="SemiBold" Text="记忆概览" />
-                                <TextBlock x:Name="MemoryOverviewText" Margin="0,8,0,0" Foreground="{StaticResource SoftText}" TextWrapping="Wrap" />
-                                <TextBlock Margin="0,14,0,0" FontSize="12" Foreground="{StaticResource SoftText}"
-                                           Text="“当前有效”会参与召回；“已被覆盖”仅保留作历史溯源。" TextWrapping="Wrap" />
-                            </StackPanel>
-                        </Grid>
-                    </Border>
-
-                    <Grid Grid.Row="1" Margin="0,0,0,10">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                        <TextBox x:Name="MemorySearchBox" VerticalContentAlignment="Center" ToolTip="搜索认识、内容、来源或类别" />
-                        <CheckBox x:Name="ShowHistoryCheckBox" Grid.Column="1" Margin="12,0" VerticalAlignment="Center" Foreground="{StaticResource SoftText}" Content="显示被覆盖的旧版本" Checked="MemoryFilterChanged" Unchecked="MemoryFilterChanged" />
-                        <Button Grid.Column="2" Click="SearchMemory_Click" Content="搜索" />
-                        <Button Grid.Column="3" Margin="0" Click="ReorganizeMemory_Click" Content="无损重新整理" />
-                    </Grid>
-
-                    <Grid Grid.Row="2">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="1.25*" /><ColumnDefinition Width="14" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                        <DataGrid x:Name="MemoryGrid"
-                                  AutoGenerateColumns="False"
-                                  IsReadOnly="True"
-                                  SelectionMode="Single"
-                                  SelectionChanged="MemoryGrid_SelectionChanged"
-                                  AlternationCount="2">
-                            <DataGrid.Columns>
-                                <DataGridTextColumn Header="认识 / 长期事件" Binding="{Binding DisplayText}" Width="*" />
-                                <DataGridTextColumn Header="类型" Binding="{Binding KindLabel}" Width="68" />
-                                <DataGridTextColumn Header="状态" Binding="{Binding StatusLabel}" Width="88" />
-                                <DataGridTextColumn Header="置信度" Binding="{Binding ConfidenceText}" Width="68" />
-                                <DataGridTextColumn Header="更新" Binding="{Binding UpdatedText}" Width="126" />
-                            </DataGrid.Columns>
-                        </DataGrid>
-
-                        <Border Grid.Column="2" Style="{StaticResource Card}" Margin="0">
-                            <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                <StackPanel>
-                                    <DockPanel>
-                                        <TextBlock x:Name="MemoryDetailTitle" FontSize="16" FontWeight="SemiBold" Text="新建或选择一条记忆" />
-                                        <Button DockPanel.Dock="Right" Margin="0" Padding="9,4" Click="NewMemory_Click" Content="新建" />
-                                    </DockPanel>
-                                    <TextBlock x:Name="MemoryDetailStatusText" Margin="0,4,0,12" Foreground="{StaticResource SoftText}" TextWrapping="Wrap" />
-
-                                    <Grid Margin="0,0,0,8">
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="82" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                        <TextBlock VerticalAlignment="Center" Text="类型" />
-                                        <ComboBox x:Name="MemoryKindBox" Grid.Column="1" SelectionChanged="MemoryKindBox_SelectionChanged">
-                                            <ComboBoxItem Tag="semantic" IsSelected="True">认识（语义记忆）</ComboBoxItem>
-                                            <ComboBoxItem Tag="episodic">事件（情景记忆）</ComboBoxItem>
-                                        </ComboBox>
-                                    </Grid>
-
-                                    <StackPanel x:Name="SemanticEditorPanel">
-                                        <Grid Margin="0,0,0,8">
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="82" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                            <TextBlock VerticalAlignment="Center" Text="主体" />
-                                            <TextBox x:Name="SubjectBox" Grid.Column="1" Text="user" />
-                                        </Grid>
-                                        <Grid Margin="0,0,0,8">
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="82" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                            <TextBlock VerticalAlignment="Center" Text="类别" />
-                                            <ComboBox x:Name="PredicateBox" Grid.Column="1">
-                                                <ComboBoxItem Tag="name">称呼</ComboBoxItem>
-                                                <ComboBoxItem Tag="current_project">当前项目</ComboBoxItem>
-                                                <ComboBoxItem Tag="preferred_drink">喜欢的饮料</ComboBoxItem>
-                                                <ComboBoxItem Tag="disliked_drink">不喜欢的饮料</ComboBoxItem>
-                                                <ComboBoxItem Tag="preferred_food">喜欢的食物</ComboBoxItem>
-                                                <ComboBoxItem Tag="disliked_food">不喜欢的食物</ComboBoxItem>
-                                                <ComboBoxItem Tag="preferred_software">常用软件</ComboBoxItem>
-                                                <ComboBoxItem Tag="preference">偏好</ComboBoxItem>
-                                                <ComboBoxItem Tag="dislike">不喜欢</ComboBoxItem>
-                                                <ComboBoxItem Tag="location">所在地</ComboBoxItem>
-                                                <ComboBoxItem Tag="occupation">职业 / 身份</ComboBoxItem>
-                                                <ComboBoxItem Tag="birthday">生日</ComboBoxItem>
-                                                <ComboBoxItem Tag="hobby">爱好</ComboBoxItem>
-                                                <ComboBoxItem Tag="interest">兴趣</ComboBoxItem>
-                                                <ComboBoxItem Tag="goal">目标</ComboBoxItem>
-                                                <ComboBoxItem Tag="important_fact">重要信息</ComboBoxItem>
-                                            </ComboBox>
-                                        </Grid>
-                                        <Grid Margin="0,0,0,8">
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="82" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                            <TextBlock VerticalAlignment="Top" Text="内容" />
-                                            <TextBox x:Name="ObjectBox" Grid.Column="1" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="54" />
-                                        </Grid>
-                                    </StackPanel>
-
-                                    <StackPanel x:Name="EpisodicEditorPanel" Visibility="Collapsed">
-                                        <Grid Margin="0,0,0,8">
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="82" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                            <TextBlock VerticalAlignment="Top" Text="事件内容" />
-                                            <TextBox x:Name="EventContentBox" Grid.Column="1" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="70" />
-                                        </Grid>
-                                        <Grid Margin="0,0,0,8">
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="82" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                            <TextBlock VerticalAlignment="Center" Text="情绪" />
-                                            <ComboBox x:Name="EmotionBox" Grid.Column="1">
-                                                <ComboBoxItem Tag="neutral" IsSelected="True">中性</ComboBoxItem>
-                                                <ComboBoxItem Tag="positive">积极</ComboBoxItem>
-                                                <ComboBoxItem Tag="negative">消极</ComboBoxItem>
-                                            </ComboBox>
-                                        </Grid>
-                                        <Grid Margin="0,0,0,8">
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="82" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                            <TextBlock VerticalAlignment="Center" Text="标签" />
-                                            <TextBox x:Name="TagsBox" Grid.Column="1" ToolTip="用逗号分隔，例如：项目, 里程碑" />
-                                        </Grid>
-                                    </StackPanel>
-
-                                    <Grid Margin="0,0,0,8">
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="82" /><ColumnDefinition /><ColumnDefinition Width="70" /></Grid.ColumnDefinitions>
-                                        <TextBlock VerticalAlignment="Center" Text="置信度" />
-                                        <Slider x:Name="ConfidenceSlider" Grid.Column="1" Minimum="0" Maximum="1" Value="0.85" ValueChanged="MemoryMetric_ValueChanged" />
-                                        <TextBlock x:Name="ConfidenceValueText" Grid.Column="2" VerticalAlignment="Center" TextAlignment="Right" />
-                                    </Grid>
-                                    <Grid Margin="0,0,0,8">
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="82" /><ColumnDefinition /><ColumnDefinition Width="70" /></Grid.ColumnDefinitions>
-                                        <TextBlock VerticalAlignment="Center" Text="重要度" />
-                                        <Slider x:Name="ImportanceSlider" Grid.Column="1" Minimum="0" Maximum="1" Value="0.65" ValueChanged="MemoryMetric_ValueChanged" />
-                                        <TextBlock x:Name="ImportanceValueText" Grid.Column="2" VerticalAlignment="Center" TextAlignment="Right" />
-                                    </Grid>
-
-                                    <TextBlock Margin="0,8,0,3" FontSize="12" Foreground="{StaticResource SoftText}" Text="来源（保存时会记录一次可追溯的手动确认）" />
-                                    <TextBox x:Name="SourceBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="56" />
-                                    <TextBlock x:Name="MetadataText" Margin="0,6,0,10" FontSize="12" Foreground="{StaticResource SoftText}" TextWrapping="Wrap" />
-
-                                    <WrapPanel>
-                                        <Button Click="SaveMemory_Click" Content="保存为当前版本" />
-                                        <Button x:Name="RestoreMemoryButton" Click="RestoreMemory_Click" Content="恢复此旧版本" />
-                                        <Button x:Name="DeleteMemoryButton" Margin="0" Click="DeleteMemory_Click" Content="删除此版本" />
-                                    </WrapPanel>
-                                </StackPanel>
-                            </ScrollViewer>
-                        </Border>
-                    </Grid>
-
-                    <Border Grid.Row="3" Style="{StaticResource Card}" Margin="0,12,0,0">
-                        <StackPanel>
-                            <CheckBox x:Name="DeveloperModeCheckBox" Foreground="{StaticResource SoftText}" Checked="DeveloperModeChanged" Unchecked="DeveloperModeChanged"
-                                      Content="开发模式：查看真实召回诊断（来自 Firefly 的 memory-intelligence 日志）" />
-                            <StackPanel x:Name="DeveloperPanel" Visibility="Collapsed" Margin="0,10,0,0">
-                                <DockPanel>
-                                    <TextBox x:Name="RecallQueryBox" DockPanel.Dock="Left" MinWidth="280" VerticalContentAlignment="Center" ToolTip="仅作为诊断说明；主程序的实际召回以日志为准" />
-                                    <Button Margin="8,0,0,0" Click="ExplainRecall_Click" Content="查看选中记忆为什么被召回" />
-                                </DockPanel>
-                                <TextBlock Margin="0,6,0,0" FontSize="12" Foreground="{StaticResource SoftText}" Text="选择一条记忆后，列出它实际进入过的召回结果，以及语义、词面、槽位、重要度得分。" />
-                                <ListBox x:Name="RecallDiagnosticsList" Height="150" Margin="0,8,0,0" Background="#181B22" BorderBrush="#465064" />
-                            </StackPanel>
-                        </StackPanel>
-                    </Border>
-                </Grid>
-            </TabItem>
-
-            <TabItem Header="Event Lab">
+            <TabItem Header="主动互动 Lab">
                 <Grid Margin="12">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -379,7 +111,7 @@
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.ColumnSpan="6" Margin="0,0,0,10">
                                 <TextBlock FontSize="16" FontWeight="SemiBold" Text="预设事件库" />
-                                <TextBlock Margin="0,4,0,0" Foreground="{StaticResource SoftText}" Text="Event 是角色在未来合适时机主动发起的一次小互动，不会伪造你的消息，也不会直接修改关系或长期记忆。选择预设后，主程序仍会检查静默时间、每日上限和忙碌状态，再让当前角色临场组织台词。" TextWrapping="Wrap" />
+                                <TextBlock Margin="0,4,0,0" Foreground="{StaticResource SoftText}" Text="预设是你指定的一次小互动意图，到时间后由当前角色用自己的话说出来。它和其它主动互动一样会检查你是否在电脑前、是否在开会和静默时间，但不受普通间隔限制。" TextWrapping="Wrap" />
                             </StackPanel>
                             <TextBlock Grid.Row="1" VerticalAlignment="Center" Text="互动意图" />
                             <ComboBox x:Name="EventPresetBox" Grid.Row="1" Grid.Column="1" Margin="10,0,14,0" SelectionChanged="EventPreset_SelectionChanged" />
@@ -392,54 +124,57 @@
 
                     <Border Grid.Row="1" Style="{StaticResource Card}">
                         <StackPanel>
-                            <TextBlock FontSize="16" FontWeight="SemiBold" Text="主动事件策略模拟" />
-                            <TextBlock Margin="0,4,0,10" Foreground="{StaticResource SoftText}" Text="读取当前 Relationship 与 Memory，显示候选以及每条规则允许或拒绝的真实原因。模拟不会调用 LLM。" TextWrapping="Wrap" />
+                            <TextBlock FontSize="16" FontWeight="SemiBold" Text="主动互动引擎" />
+                            <TextBlock Margin="0,4,0,10" Foreground="{StaticResource SoftText}" Text="角色会根据时间、你是否在电脑前、正在用的程序、刚才的对话、记忆里的计划和自己的情绪决定要不要主动开口。下面的设置与桌宠设置页同步；模拟使用主程序的真实规则，不调用 LLM，也不写入事件。" TextWrapping="Wrap" />
                             <TextBlock x:Name="EventPolicyHintText" Margin="0,0,0,8" FontSize="12" Foreground="{StaticResource SoftText}" TextWrapping="Wrap" />
-                            <WrapPanel Margin="0,0,0,4">
-                                <Button Click="ReloadEventPolicy_Click" Content="读取主程序设置" />
-                                <Button Click="SaveEventPolicy_Click" Content="保存为主程序设置" />
-                            </WrapPanel>
                             <WrapPanel>
-                                <CheckBox x:Name="EventEnabledCheckBox" Margin="0,6,18,6" IsChecked="True" Foreground="White" Content="启用主动事件" />
-                                <CheckBox x:Name="PetVisibleCheckBox" Margin="0,6,18,6" IsChecked="True" Foreground="White" Content="桌宠可见" />
-                                <CheckBox x:Name="SessionBusyCheckBox" Margin="0,6,18,6" Foreground="White" Content="模拟对话忙碌" />
-                                <CheckBox x:Name="BypassProbabilityCheckBox" Margin="0,6,18,6" IsChecked="True" Foreground="White" Content="跳过随机抽样" />
+                                <CheckBox x:Name="EventEnabledCheckBox" Margin="0,6,18,6" IsChecked="True" Foreground="White" Content="启用主动互动" />
+                                <TextBlock Margin="0,6,8,6" VerticalAlignment="Center" Text="主动性" />
+                                <ComboBox x:Name="ProactivityLevelBox" Width="190" Margin="0,0,18,0">
+                                    <ComboBoxItem Content="1 安静" />
+                                    <ComboBoxItem Content="2 平衡（默认）" />
+                                    <ComboBoxItem Content="3 活跃" />
+                                    <ComboBoxItem Content="4 话痨" />
+                                </ComboBox>
+                                <CheckBox x:Name="ProactiveVoiceCheckBox" Margin="0,6,18,6" IsChecked="True" Foreground="White" Content="开口时出声" />
+                                <CheckBox x:Name="ProactiveAwarenessCheckBox" Margin="0,6,18,6" IsChecked="True" Foreground="White" Content="留意正在用的程序" />
+                                <CheckBox x:Name="ProactiveTitlesCheckBox" Margin="0,6,18,6" Foreground="White" Content="把窗口标题告诉角色" />
+                                <TextBlock Margin="0,6,8,6" VerticalAlignment="Center" Text="静默" />
+                                <TextBox x:Name="QuietStartBox" Width="60" Text="23:00" />
+                                <TextBlock Margin="6,6,6,6" VerticalAlignment="Center" Text="–" />
+                                <TextBox x:Name="QuietEndBox" Width="60" Margin="0,0,18,0" Text="08:00" />
+                                <Button Click="ReloadEventPolicy_Click" Content="读取主程序设置" />
+                                <Button Margin="0" Click="SaveEventPolicy_Click" Content="保存" />
                             </WrapPanel>
-                            <Grid Margin="0,8,0,0">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="110" /><ColumnDefinition Width="70" />
-                                    <ColumnDefinition Width="115" /><ColumnDefinition Width="70" />
-                                    <ColumnDefinition Width="90" /><ColumnDefinition Width="70" />
-                                    <ColumnDefinition Width="90" /><ColumnDefinition Width="70" />
-                                    <ColumnDefinition />
-                                </Grid.ColumnDefinitions>
-                                <TextBlock VerticalAlignment="Center" Text="每日上限" />
-                                <TextBox x:Name="EventMaxPerDayBox" Grid.Column="1" Text="2" />
-                                <TextBlock Grid.Column="2" Margin="12,0,0,0" VerticalAlignment="Center" Text="最小间隔(h)" />
-                                <TextBox x:Name="EventIntervalBox" Grid.Column="3" Text="8" />
-                                <TextBlock Grid.Column="4" Margin="12,0,0,0" VerticalAlignment="Center" Text="静默开始" />
-                                <TextBox x:Name="QuietStartBox" Grid.Column="5" Text="23:00" />
-                                <TextBlock Grid.Column="6" Margin="12,0,0,0" VerticalAlignment="Center" Text="静默结束" />
-                                <TextBox x:Name="QuietEndBox" Grid.Column="7" Text="08:00" />
-                            </Grid>
-                            <Grid Margin="0,8,0,0">
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="150" /><ColumnDefinition Width="70" /><ColumnDefinition Width="150" /><ColumnDefinition Width="70" /><ColumnDefinition /></Grid.ColumnDefinitions>
-                                <TextBlock VerticalAlignment="Center" Text="记忆回顾概率 (0-1)" />
-                                <TextBox x:Name="MemoryProbabilityBox" Grid.Column="1" Text="0.35" />
-                                <TextBlock Grid.Column="2" Margin="14,0,0,0" VerticalAlignment="Center" Text="离开问候概率 (0-1)" />
-                                <TextBox x:Name="AbsenceProbabilityBox" Grid.Column="3" Text="0.18" />
-                                <WrapPanel Grid.Column="4" HorizontalAlignment="Right">
-                                    <Button Click="EvaluateEvents_Click" Content="评估当前候选" />
-                                    <Button Margin="0" Click="CreateTestEvent_Click" Content="写入测试事件" />
-                                </WrapPanel>
-                            </Grid>
+                            <TextBlock x:Name="ProactiveStateText" Margin="0,10,0,6" FontSize="12" Foreground="{StaticResource SoftText}" TextWrapping="Wrap" Text="连接数据库后显示引擎状态。" />
+                            <TextBlock Margin="0,6,0,4" FontWeight="SemiBold" Text="模拟此刻" />
+                            <WrapPanel>
+                                <TextBlock Margin="0,6,6,6" VerticalAlignment="Center" Text="本地时间" />
+                                <TextBox x:Name="SimTimeBox" Width="60" Margin="0,0,14,0" ToolTip="HH:mm，留空为现在" />
+                                <TextBlock Margin="0,6,6,6" VerticalAlignment="Center" Text="正在用" />
+                                <ComboBox x:Name="SimCategoryBox" Width="110" Margin="0,0,14,0" />
+                                <CheckBox x:Name="SimFullscreenCheckBox" Margin="0,6,14,6" Foreground="White" Content="全屏" />
+                                <TextBlock Margin="0,6,6,6" VerticalAlignment="Center" Text="空闲(分)" />
+                                <TextBox x:Name="SimIdleBox" Width="44" Margin="0,0,14,0" Text="0" />
+                                <TextBlock Margin="0,6,6,6" VerticalAlignment="Center" Text="已连续在电脑前(分)" />
+                                <TextBox x:Name="SimStreakBox" Width="44" Margin="0,0,14,0" Text="30" />
+                                <TextBlock Margin="0,6,6,6" VerticalAlignment="Center" Text="刚离开回来(分，0=否)" />
+                                <TextBox x:Name="SimReturnedBox" Width="44" Margin="0,0,14,0" Text="0" />
+                                <TextBlock Margin="0,6,6,6" VerticalAlignment="Center" Text="距上次聊天(分，空=今天没聊)" />
+                                <TextBox x:Name="SimLastTurnBox" Width="44" Margin="0,0,14,0" />
+                                <CheckBox x:Name="PetVisibleCheckBox" Margin="0,6,14,6" IsChecked="True" Foreground="White" Content="桌宠可见" />
+                                <CheckBox x:Name="SessionBusyCheckBox" Margin="0,6,14,6" Foreground="White" Content="对话中" />
+                                <Button Click="EvaluateEvents_Click" Content="她现在会说话吗？" />
+                                <Button Click="ResetProactiveState_Click" Content="清除退避与暂停" />
+                                <Button Margin="0" Click="CreateTestEvent_Click" Content="写入测试事件" />
+                            </WrapPanel>
                         </StackPanel>
                     </Border>
 
                     <Border Grid.Row="2" Style="{StaticResource Card}">
                         <StackPanel>
                             <TextBlock FontSize="15" FontWeight="SemiBold" Text="候选与策略结果" />
-                            <ListBox x:Name="EventCandidateDiagnosticsList" Height="120" Margin="0,8,0,0" Padding="6" Background="#181B22" BorderBrush="#465064" Foreground="White" />
+                            <ListBox x:Name="EventCandidateDiagnosticsList" Height="150" Margin="0,8,0,0" Padding="6" Background="#181B22" BorderBrush="#465064" Foreground="White" />
                         </StackPanel>
                     </Border>
 
@@ -551,13 +286,21 @@
                                           Unchecked="GameFrequencyControlChanged"
                                           Content="每次有效观察都必须尝试回复" />
                                 <TextBlock Margin="24,0,0,8" Foreground="{StaticResource SoftText}" Text="跳过显著度、重复、cooldown 与十分钟上限；仍会在低置信度、剧情对白、你正在说话或角色忙碌时保持安静。实际频率仍受 Vision 响应速度限制。" TextWrapping="Wrap" />
-                                <CheckBox x:Name="GameExperimentalDisableStaleRejectionCheckBox"
+                                <CheckBox x:Name="GameTalkDuringCutscenesCheckBox"
                                           Margin="0,5"
                                           Foreground="White"
+                                          IsChecked="True"
                                           Checked="GameFrequencyControlChanged"
                                           Unchecked="GameFrequencyControlChanged"
-                                          Content="完全关闭 stale 观察丢弃" />
-                                <TextBlock Margin="24,0,0,0" Foreground="{StaticResource SoftText}" Text="所有已经返回的 Vision 观察都会继续处理，即使期间画面已经变化。可避免慢模型饥饿，但可能针对几十秒前的画面说话。" TextWrapping="Wrap" />
+                                          Content="过场动画和剧情对话时也简短反应" />
+                                <TextBlock Margin="24,0,0,8" Foreground="{StaticResource SoftText}" Text="关闭后剧情和对白期间保持安静；开启时会放慢节奏，只在剧情进行一段时间或出现重要时刻时说一句。" TextWrapping="Wrap" />
+                                <WrapPanel>
+                                    <TextBlock Margin="0,6,8,6" VerticalAlignment="Center" Text="看画面间隔（秒，0=按模式：安静 15 / 正常 8 / 话多 5）" />
+                                    <TextBox x:Name="GameVisionIntervalBox" Width="50" Margin="0,0,16,0" Text="0" TextChanged="GameFrequencyControlChanged" />
+                                    <TextBlock Margin="0,6,8,6" VerticalAlignment="Center" Text="同时进行的视觉请求（1–4）" />
+                                    <TextBox x:Name="GameVisionConcurrencyBox" Width="40" Text="2" TextChanged="GameFrequencyControlChanged" />
+                                </WrapPanel>
+                                <TextBlock Margin="0,4,0,0" Foreground="{StaticResource SoftText}" Text="间隔越短、并发越高，角色对画面反应越及时，Vision 费用也越高。视觉模型较慢时建议并发 2。" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
 
@@ -685,6 +428,159 @@
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>
+
+            <TabItem Header="记忆图 v4">
+                <Grid Margin="12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock FontSize="16" FontWeight="SemiBold" Text="记忆图（v4）" />
+                            <TextBlock x:Name="V4StatsText" Margin="0,4,0,0" Foreground="{StaticResource SoftText}" TextWrapping="Wrap"
+                                       Text="连接数据库后显示节点、边、阶段和向量模型。" />
+                        </StackPanel>
+                    </Border>
+                    <Grid Grid.Row="1" Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="V4QueryBox" VerticalContentAlignment="Center" ToolTip="输入一句话测试检索；或输入关键字后点「列出」过滤" />
+                        <CheckBox x:Name="V4DeepCheck" Grid.Column="1" Margin="10,0" VerticalAlignment="Center" Foreground="{StaticResource SoftText}" Content="深搜" />
+                        <Button Grid.Column="2" Click="V4Search_Click" Content="检索（显示打分）" />
+                        <ComboBox x:Name="V4KindFilter" Grid.Column="3" Width="96" Margin="8,0,0,0" />
+                        <ComboBox x:Name="V4StageFilter" Grid.Column="4" Width="86" Margin="6,0" />
+                        <CheckBox x:Name="V4IncludeInvalidCheck" Grid.Column="5" Margin="4,0,10,0" VerticalAlignment="Center" Foreground="{StaticResource SoftText}" Content="含已失效" />
+                        <Button Grid.Column="6" Margin="0" Click="V4List_Click" Content="列出" />
+                    </Grid>
+                    <Grid Grid.Row="2">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="1.4*" /><ColumnDefinition Width="14" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <DataGrid x:Name="V4Grid" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single"
+                                  SelectionChanged="V4Grid_SelectionChanged" AlternationCount="2">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="内容" Binding="{Binding Content}" Width="*" />
+                                <DataGridTextColumn Header="类型" Binding="{Binding KindLabel}" Width="64" />
+                                <DataGridTextColumn Header="阶段" Binding="{Binding StageLabel}" Width="56" />
+                                <DataGridTextColumn Header="权重" Binding="{Binding WeightText}" Width="52" />
+                                <DataGridTextColumn Header="得分" Binding="{Binding ScoreText}" Width="52" />
+                                <DataGridTextColumn Header="命中" Binding="{Binding HitCount}" Width="44" />
+                                <DataGridTextColumn Header="有效" Binding="{Binding ValidText}" Width="56" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                        <Border Grid.Column="2" Style="{StaticResource Card}" Margin="0">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <StackPanel>
+                                    <DockPanel>
+                                        <TextBlock x:Name="V4DetailTitle" FontSize="16" FontWeight="SemiBold" Text="选择或新建一条记忆" />
+                                        <Button DockPanel.Dock="Right" Margin="0" Padding="9,4" Click="V4New_Click" Content="新建" HorizontalAlignment="Right" />
+                                    </DockPanel>
+                                    <TextBlock x:Name="V4DetailInfo" Margin="0,4,0,10" Foreground="{StaticResource SoftText}" TextWrapping="Wrap" />
+                                    <TextBox x:Name="V4ContentBox" MinHeight="70" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" />
+                                    <Grid Margin="0,8,0,0">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="64" /><ColumnDefinition Width="*" /><ColumnDefinition Width="64" /><ColumnDefinition Width="70" /></Grid.ColumnDefinitions>
+                                        <TextBlock VerticalAlignment="Center" Text="类型" />
+                                        <ComboBox x:Name="V4KindBox" Grid.Column="1" />
+                                        <TextBlock Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Center" Text="重要度" />
+                                        <TextBox x:Name="V4ImportanceBox" Grid.Column="3" Text="0.5" />
+                                    </Grid>
+                                    <CheckBox x:Name="V4ProtectedCheck" Margin="0,8,0,0" Foreground="{StaticResource SoftText}" Content="受保护（不会被自动归档）" />
+                                    <WrapPanel Margin="0,10,0,0">
+                                        <Button Click="V4Save_Click" Content="保存" />
+                                        <Button Click="V4Activate_Click" Content="设为活跃" />
+                                        <Button Click="V4Archive_Click" Content="归档" />
+                                        <Button Click="V4Invalidate_Click" Content="标记失效" />
+                                        <Button Click="V4Delete_Click" Content="永久删除" />
+                                    </WrapPanel>
+                                    <TextBlock Margin="0,14,0,4" FontSize="14" FontWeight="SemiBold" Text="关联（边）" />
+                                    <ListBox x:Name="V4EdgesList" Height="120" Background="#181B22" BorderBrush="#465064" />
+                                    <TextBlock Margin="0,14,0,4" FontSize="14" FontWeight="SemiBold" Text="维护" />
+                                    <WrapPanel>
+                                        <Button Click="V4Migrate_Click" Content="从旧记忆迁移 / 补全向量" />
+                                    </WrapPanel>
+                                    <TextBlock Margin="0,8,0,0" FontSize="12" Foreground="{StaticResource SoftText}" TextWrapping="Wrap"
+                                               Text="归档和标记失效都可恢复；只有「永久删除」会真正删掉。权重只在会话压缩时衰减，被想起时加强。" />
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Border>
+                    </Grid>
+                </Grid>
+            </TabItem>
+
+            <TabItem Header="情感 v2">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="12">
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <DockPanel>
+                                    <TextBlock x:Name="AffectTitle" FontSize="16" FontWeight="SemiBold" Text="情感状态" />
+                                    <Button DockPanel.Dock="Right" HorizontalAlignment="Right" Margin="0" Click="AffectRefresh_Click" Content="刷新" />
+                                </DockPanel>
+                                <TextBlock Margin="0,4,0,10" Foreground="{StaticResource SoftText}" TextWrapping="Wrap"
+                                           Text="人格基线 → 慢变的心情 → 短期情绪脉冲（按半衰期消退）→ 每轮的姿态卡。数值只用于调试，角色不会说出来。" />
+                                <Grid x:Name="AffectAxesGrid">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="70" /><ColumnDefinition Width="*" /><ColumnDefinition Width="230" /></Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
+                                    <TextBlock Grid.Row="0" Style="{StaticResource MetricLabel}" Text="心情" />
+                                    <ProgressBar x:Name="AffectMoodBar" Grid.Row="0" Grid.Column="1" Height="12" Margin="8,6" Minimum="-1" Maximum="1" />
+                                    <TextBlock x:Name="AffectMoodText" Grid.Row="0" Grid.Column="2" VerticalAlignment="Center" Foreground="{StaticResource SoftText}" />
+                                    <TextBlock Grid.Row="1" Style="{StaticResource MetricLabel}" Text="精力" />
+                                    <ProgressBar x:Name="AffectEnergyBar" Grid.Row="1" Grid.Column="1" Height="12" Margin="8,6" Minimum="-1" Maximum="1" />
+                                    <TextBlock x:Name="AffectEnergyText" Grid.Row="1" Grid.Column="2" VerticalAlignment="Center" Foreground="{StaticResource SoftText}" />
+                                    <TextBlock Grid.Row="2" Style="{StaticResource MetricLabel}" Text="掌控" />
+                                    <ProgressBar x:Name="AffectControlBar" Grid.Row="2" Grid.Column="1" Height="12" Margin="8,6" Minimum="-1" Maximum="1" />
+                                    <TextBlock x:Name="AffectControlText" Grid.Row="2" Grid.Column="2" VerticalAlignment="Center" Foreground="{StaticResource SoftText}" />
+                                    <TextBlock Grid.Row="3" Style="{StaticResource MetricLabel}" Text="确定" />
+                                    <ProgressBar x:Name="AffectCertaintyBar" Grid.Row="3" Grid.Column="1" Height="12" Margin="8,6" Minimum="-1" Maximum="1" />
+                                    <TextBlock x:Name="AffectCertaintyText" Grid.Row="3" Grid.Column="2" VerticalAlignment="Center" Foreground="{StaticResource SoftText}" />
+                                    <TextBlock Grid.Row="4" Style="{StaticResource MetricLabel}" Text="安全" />
+                                    <ProgressBar x:Name="AffectSafetyBar" Grid.Row="4" Grid.Column="1" Height="12" Margin="8,6" Minimum="-1" Maximum="1" />
+                                    <TextBlock x:Name="AffectSafetyText" Grid.Row="4" Grid.Column="2" VerticalAlignment="Center" Foreground="{StaticResource SoftText}" />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock FontSize="15" FontWeight="SemiBold" Text="姿态卡（本轮会注入给模型的内容）" />
+                                <TextBox x:Name="AffectStanceBox" Margin="0,8,0,0" MinHeight="70" IsReadOnly="True" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock FontSize="15" FontWeight="SemiBold" Text="生效中的情绪脉冲" />
+                                <DataGrid x:Name="AffectPulseGrid" Margin="0,8,0,0" Height="150" AutoGenerateColumns="False" IsReadOnly="True">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="事件" Binding="{Binding Label}" Width="*" />
+                                        <DataGridTextColumn Header="剩余强度" Binding="{Binding RemainingText}" Width="80" />
+                                        <DataGridTextColumn Header="半衰期" Binding="{Binding HalfLifeText}" Width="80" />
+                                        <DataGridTextColumn Header="来源" Binding="{Binding Source}" Width="80" />
+                                        <DataGridTextColumn Header="发生时间" Binding="{Binding CreatedText}" Width="130" />
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock FontSize="15" FontWeight="SemiBold" Text="测试与重置" />
+                                <Grid Margin="0,8,0,0">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <TextBox x:Name="AffectTestInputBox" VerticalContentAlignment="Center" ToolTip="输入一句用户会说的话，看会触发哪些情绪事件" />
+                                    <Button Grid.Column="1" Click="AffectSimulate_Click" Content="模拟这句话（会写入脉冲）" />
+                                </Grid>
+                                <WrapPanel Margin="0,8,0,0">
+                                    <ComboBox x:Name="AffectEventBox" Width="200" />
+                                    <Button Click="AffectAddPulse_Click" Content="加入脉冲" />
+                                    <Button Click="AffectClearPulses_Click" Content="清空脉冲" />
+                                    <Button Click="AffectReset_Click" Content="心情回到基线" />
+                                </WrapPanel>
+                                <TextBlock x:Name="AffectHintText" Margin="0,8,0,0" FontSize="12" Foreground="{StaticResource SoftText}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
         </TabControl>
 
         <Grid Grid.Row="3">
@@ -693,14 +589,6 @@
                        VerticalAlignment="Center"
                        Foreground="{StaticResource SoftText}"
                        Text="准备就绪" />
-            <Button Grid.Column="1"
-                    Margin="0"
-                    Padding="20,9"
-                    Background="{StaticResource Accent}"
-                    Foreground="#10201D"
-                    FontWeight="SemiBold"
-                    Click="Save_Click"
-                    Content="保存关系状态" />
         </Grid>
     </Grid>
 </Window>

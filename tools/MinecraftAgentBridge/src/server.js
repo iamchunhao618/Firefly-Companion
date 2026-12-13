@@ -7,7 +7,6 @@ const path = require('node:path')
 const mineflayer = require('mineflayer')
 const pathfinderModule = require('mineflayer-pathfinder')
 const toolPlugin = require('mineflayer-tool').plugin
-const collectBlockPlugin = require('mineflayer-collectblock').plugin
 const armorManagerPlugin = require('mineflayer-armor-manager')
 const pvpPlugin = require('mineflayer-pvp').plugin
 const { MinecraftAgentController } = require('./agent-controller')
@@ -28,12 +27,24 @@ const controller = new MinecraftAgentController({
   createBot: options => mineflayer.createBot(options),
   pathfinderPlugin: pathfinderModule.pathfinder,
   toolPlugin,
-  collectBlockPlugin,
   armorManagerPlugin,
   pvpPlugin,
   Movements: pathfinderModule.Movements,
   goals: pathfinderModule.goals,
   profilesFolder
+})
+
+// Keep task diagnostics across restarts, without persisting chat or auth data.
+const taskLog = fs.createWriteStream(path.join(runtimeRoot, `task-events-${new Date().toISOString().slice(0, 10)}.jsonl`), { flags: 'a' })
+let taskLogWritable = true
+taskLog.on('error', error => {
+  taskLogWritable = false
+  process.stderr.write(`Task diagnostics unavailable: ${safeError(error)}\n`)
+})
+taskLog.on('drain', () => { taskLogWritable = true })
+controller.on('event', event => {
+  if (!(event.type.startsWith('task_') || event.type.startsWith('defense_') || ['mode', 'combat_diagnostic', 'pve_error', 'error'].includes(event.type))) return
+  if (taskLogWritable) taskLogWritable = taskLog.write(JSON.stringify({ processId: process.pid, runtimeVersion: 'v2-reactive-defense-20260905', ...event }) + '\n')
 })
 
 const server = http.createServer(async (request, response) => {
@@ -51,7 +62,15 @@ const server = http.createServer(async (request, response) => {
     if (url.pathname.startsWith('/api/')) {
       requireToken(request)
       if (request.method === 'GET' && url.pathname === '/api/state') {
-        return sendJson(response, 200, { ok: true, state: controller.getState() })
+        const sinceEventId = url.searchParams.has('sinceEventId')
+          ? parseCursor(url.searchParams.get('sinceEventId'))
+          : null
+        return sendJson(response, 200, { ok: true, state: controller.getState(sinceEventId) })
+      }
+      if (request.method === 'GET' && url.pathname === '/api/events') {
+        const since = parseCursor(url.searchParams.get('since') || '0')
+        const limit = parseCursor(url.searchParams.get('limit') || '100')
+        return sendJson(response, 200, { ok: true, ...controller.getEventsSince(since, limit) })
       }
       if (request.method === 'POST' && url.pathname === '/api/connect') {
         const state = await controller.connect(await readJson(request))
@@ -63,6 +82,16 @@ const server = http.createServer(async (request, response) => {
       }
       if (request.method === 'POST' && url.pathname === '/api/action') {
         const state = await controller.performAction(await readJson(request))
+        return sendJson(response, 200, { ok: true, state })
+      }
+      if (request.method === 'POST' && url.pathname === '/api/teammate') {
+        const body = await readJson(request)
+        const state = controller.setTeammateEnabled(body.enabled !== false)
+        return sendJson(response, 200, { ok: true, state })
+      }
+      if (request.method === 'POST' && url.pathname === '/api/mode') {
+        const body = await readJson(request)
+        const state = await controller.setDeveloperMode(body.developerMode)
         return sendJson(response, 200, { ok: true, state })
       }
       if (request.method === 'GET' && url.pathname === '/api/skin/status') {
@@ -109,6 +138,7 @@ async function gracefulShutdown (reason) {
   shuttingDown = true
   process.stdout.write(`Stopping Minecraft Agent Bridge (${reason}).\n`)
   try { await controller.shutdown() } catch {}
+  taskLog.end()
   try { fs.rmSync(controlFilePath, { force: true }) } catch {}
   server.close(() => process.exit(0))
   setTimeout(() => process.exit(0), 1500).unref()
@@ -166,6 +196,12 @@ function send (response, status, contentType, body) {
 function parsePort (value) {
   const result = Number(value)
   if (!Number.isInteger(result) || result < 1024 || result > 65535) throw new Error('MINECRAFT_AGENT_BRIDGE_PORT must be between 1024 and 65535.')
+  return result
+}
+
+function parseCursor (value) {
+  const result = Number(value)
+  if (!Number.isSafeInteger(result) || result < 0) throw new Error('事件游标必须是非负整数。')
   return result
 }
 

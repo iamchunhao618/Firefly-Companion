@@ -21,7 +21,21 @@ internal sealed record GameCompanionOptions(
     int MaximumPerTenMinutes = 20,
     double MinimumScore = 0.42,
     bool ExperimentalAlwaysRespond = false,
-    bool ExperimentalDisableStaleRejection = false);
+    bool ExperimentalDisableStaleRejection = false,
+    bool TalkDuringCutscenes = true,
+    double VisionIntervalSeconds = 0,
+    int VisionConcurrency = 2)
+{
+    /// <summary>Seconds between vision requests: explicit setting, else by commentary mode.</summary>
+    public double EffectiveVisionIntervalSeconds => VisionIntervalSeconds > 0
+        ? Math.Clamp(VisionIntervalSeconds, 1, 120)
+        : CommentaryMode switch
+        {
+            GameCommentaryMode.Quiet => 15,
+            GameCommentaryMode.Chatty => 5,
+            _ => 8,
+        };
+}
 
 internal sealed record GameCapturedPixels(
     long CaptureFrameId,
@@ -131,4 +145,28 @@ internal sealed record GameCompanionSnapshot(
     double LastSalience,
     double LastPolicyScore,
     string LastDecision,
-    DateTimeOffset? NextCommentaryAllowedAt);
+    DateTimeOffset? NextCommentaryAllowedAt)
+{
+    public GameCompanionHealth Health { get; init; } = GameCompanionHealth.Empty;
+}
+
+/// <summary>Long-run health of a companion session (shown in the inspector and logged).</summary>
+internal sealed record GameCompanionHealth(
+    DateTimeOffset? LastFrameAt,
+    long VisionSucceeded,
+    long VisionFailed,
+    long VisionSuperseded,
+    double AverageVisionMilliseconds,
+    int VisionInFlight,
+    DateTimeOffset? BreakerOpenUntil,
+    int CaptureRefreshes,
+    int CommentaryCount,
+    string Story)
+{
+    public static GameCompanionHealth Empty { get; } = new(null, 0, 0, 0, 0, 0, null, 0, 0, string.Empty);
+
+    public string DisplayText =>
+        $"视觉 成功 {VisionSucceeded} / 失败 {VisionFailed} / 过时 {VisionSuperseded} · 平均 {AverageVisionMilliseconds / 1000:0.0}s · 进行中 {VisionInFlight}" +
+        (BreakerOpenUntil is DateTimeOffset until && until > DateTimeOffset.UtcNow ? $" · 熔断到 {until.ToLocalTime():HH:mm:ss}" : string.Empty) +
+        $"\n最近一帧 {(LastFrameAt is DateTimeOffset frame ? $"{(DateTimeOffset.UtcNow - frame).TotalSeconds:0}s 前" : "无")} · 捕获刷新 {CaptureRefreshes} 次 · 评论 {CommentaryCount} 条";
+}

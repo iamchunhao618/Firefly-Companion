@@ -496,6 +496,8 @@ public class LAppModel : CubismUserModel
     public Task<TimeSpan> PlayStreamingVoiceAsync(StreamingPcmBuffer buffer, CancellationToken cancellationToken) =>
         _wavFileHandler.PlayStreamingAsync(buffer, cancellationToken);
 
+    public void StopVoice() => _wavFileHandler.Stop();
+
     /// <summary>
     /// 模型绘制处理。传入用于绘制模型空间的 View-Projection 矩阵。
     /// </summary>

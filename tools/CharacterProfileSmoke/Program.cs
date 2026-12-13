@@ -47,8 +47,10 @@ Assert(Path.GetFileName(activeSettings.GptSovitsRefAudio).Contains("你想叫我
 Assert(File.Exists(activeSettings.GptSovitsRefAudio), "The selected original March 7th reference recording is missing.");
 Assert(activeSettings.GptSovitsPromptText.Contains("你想叫我什么", StringComparison.Ordinal),
     "The stored March 7th transcript must continue to match the complete reference recording.");
-Assert(activeSettings.GptSovitsRefFree,
-    "March 7th must suppress reference-transcript semantic conditioning at request time.");
+// The profile keeps ref-free for the v1 weights; a local .env may switch it off
+// deliberately (v2ProPlus weights are used with the reference transcript).
+Assert(activeSettings.GptSovitsRefFree || activeSettings.ProfileOverrideKeys.Contains("GPT_SOVITS_REF_FREE"),
+    "March 7th must suppress reference-transcript semantic conditioning unless .env overrides it.");
 Assert(activeSettings.GptSovitsSeed == 12345, "The March 7th synthesis seed was not selected.");
 
 Console.WriteLine("Character Profile smoke test passed.");

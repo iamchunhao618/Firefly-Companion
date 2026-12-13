@@ -5,16 +5,18 @@ const {
   normalizeConnectionOptions,
   normalizeChatMessage,
   normalizePlayerName,
-  normalizeFollowRange
+  normalizeFollowRange,
+  normalizeTaskPlan
 } = require('./validation')
 const { GreenSkillRuntime } = require('./green-skills')
+const { TeammateBehavior } = require('./teammate')
+const { isHostile } = require('./entity-policy')
 
 class MinecraftAgentController extends EventEmitter {
   constructor ({
     createBot,
     pathfinderPlugin,
     toolPlugin,
-    collectBlockPlugin,
     armorManagerPlugin,
     pvpPlugin,
     Movements,
@@ -25,12 +27,12 @@ class MinecraftAgentController extends EventEmitter {
     this._createBot = createBot
     this._pathfinderPlugin = pathfinderPlugin
     this._toolPlugin = toolPlugin
-    this._collectBlockPlugin = collectBlockPlugin
     this._armorManagerPlugin = armorManagerPlugin
     this._pvpPlugin = pvpPlugin
     this._Movements = Movements
     this._GoalFollow = goals.GoalFollow
     this._GoalNear = goals.GoalNear
+    this._GoalLookAtBlock = goals.GoalLookAtBlock
     this._profilesFolder = profilesFolder
     this._bot = null
     this._status = 'idle'
@@ -43,6 +45,10 @@ class MinecraftAgentController extends EventEmitter {
     this._generation = 0
     this._authPrompt = null
     this._greenSkills = null
+    this._stateRevision = 0
+    this._policy = { developerMode: false }
+    this._teammate = null
+    this._teammateEnabled = true
   }
 
   connect (input) {
@@ -73,13 +79,14 @@ class MinecraftAgentController extends EventEmitter {
       const bot = this._createBot(botOptions)
       this._bot = bot
       bot.loadPlugin(this._pathfinderPlugin)
-      for (const plugin of [this._toolPlugin, this._collectBlockPlugin, this._armorManagerPlugin, this._pvpPlugin]) {
+      for (const plugin of [this._toolPlugin, this._armorManagerPlugin, this._pvpPlugin]) {
         if (typeof plugin === 'function') bot.loadPlugin(plugin)
       }
       this._greenSkills = new GreenSkillRuntime({
+        policy: this._policy,
         bot,
         Movements: this._Movements,
-        goals: { GoalNear: this._GoalNear, GoalFollow: this._GoalFollow },
+        goals: { GoalNear: this._GoalNear, GoalFollow: this._GoalFollow, GoalLookAtBlock: this._GoalLookAtBlock },
         record: (type, message, data) => this._record(type, message, data),
         changed: () => this._changed()
       })
@@ -117,31 +124,66 @@ class MinecraftAgentController extends EventEmitter {
     if (type === 'stop') return this._stop()
     return this._enqueue(async () => {
       switch (type) {
+        case 'set_self_defense':
+          this._requireReady()
+          await this._greenSkills.setSelfDefense(request)
+          return this.getState()
         case 'say': return this._say(request.message)
-        case 'follow': return this._follow(request.player, request.range)
-        case 'look_at': return this._lookAt(request.player)
+        case 'follow':
+          normalizePlayerName(request.player)
+          await this._prepareTask()
+          return this._follow(request.player, request.range)
+        case 'look_at':
+          normalizePlayerName(request.player)
+          await this._prepareTask()
+          return this._lookAt(request.player)
         case 'collect':
         case 'craft':
         case 'equip_best':
         case 'attack_hostile':
         case 'guard':
         case 'set_auto_eat':
+        case 'give_item':
+        case 'place_workstation':
           this._requireReady()
+          this._greenSkills.registry.prepare(type, request)
+          await this._prepareTask()
           // A concrete task naturally supersedes passive follow/look movement.
           // Requiring a separate stop command made every Green skill appear
           // broken after the user had ever asked the character to follow.
           if (this._currentAction) this._stopNavigationForTask()
           this._greenSkills?.start(type, request)
           return this.getState()
+        case 'execute_plan': {
+          this._requireReady()
+          const plan = normalizeTaskPlan(request)
+          if (plan.steps.length === 1 && plan.steps[0].skill === 'set_self_defense') {
+            await this._greenSkills.setSelfDefense(plan.steps[0].args)
+            return this.getState()
+          }
+          for (const step of plan.steps) this._greenSkills.registry.prepare(step.skill, step.args)
+          await this._prepareTask()
+          if (this._currentAction) this._stopNavigationForTask()
+          this._greenSkills?.startPlan(plan.goal, plan.steps)
+          return this.getState()
+        }
         default: throw new Error('这个动作不在实验版白名单中。')
       }
     })
   }
 
-  getState () {
+  getState (sinceEventId = null) {
     const bot = this._bot
     const entity = bot?.entity
+    const events = sinceEventId === null
+      ? this._events.slice(-60)
+      : this._events.filter(event => event.id > sinceEventId).slice(0, 100)
+    const oldestEventId = this._events[0]?.id || this._eventSequence
     return {
+      schemaVersion: 2,
+      developerMode: this._policy.developerMode,
+      runtimeVersion: 'v2-reactive-defense-20260905',
+      stateRevision: this._stateRevision,
       status: this._status,
       connected: this._status === 'ready',
       connection: this._connection,
@@ -159,13 +201,78 @@ class MinecraftAgentController extends EventEmitter {
           }
         : null,
       currentAction: this._greenSkills?.currentAction || this._currentAction,
+      teammate: this._teammate?.snapshot() || { enabled: this._teammateEnabled, following: false, owner: null },
+      taskHistory: this._greenSkills?.taskHistory || [],
+      skillCatalog: this._greenSkills?.skillCatalog || [],
       nearbyPlayers: this._nearbyPlayers(bot),
       inventory: this._inventory(bot),
       world: this._status === 'ready' ? this._greenSkills?.getSnapshot() || null : null,
       authPrompt: this._authPrompt,
       lastError: this._lastError,
-      events: this._events.slice(-60)
+      eventCursor: {
+        oldestEventId,
+        latestEventId: this._eventSequence,
+        overflow: sinceEventId !== null && sinceEventId > 0 && sinceEventId < oldestEventId - 1
+      },
+      events
     }
+  }
+
+  getEventsSince (sinceEventId = 0, limit = 100) {
+    const oldestEventId = this._events[0]?.id || this._eventSequence
+    return {
+      events: this._events.filter(event => event.id > sinceEventId).slice(0, Math.max(1, Math.min(limit, 100))),
+      oldestEventId,
+      latestEventId: this._eventSequence,
+      overflow: sinceEventId > 0 && sinceEventId < oldestEventId - 1
+    }
+  }
+
+  setDeveloperMode (enabled) {
+    return this._enqueue(async () => {
+      if (typeof enabled !== 'boolean') throw new Error('developerMode 必须为布尔值。')
+      if (this._policy.developerMode === enabled) return this.getState()
+      await this._greenSkills?.stop('mode_changed')
+      if (this._currentAction) this._stopNavigationForTask()
+      this._policy.developerMode = enabled
+      if (this._status === 'ready') this._greenSkills?.configureMovements()
+      this._record('mode', enabled ? 'Developer Mode 已开启：允许挖路、搭路、物品交付、任意版本内资源及更积极的 PvE。' : '已恢复标准模式。')
+      return this.getState()
+    })
+  }
+
+  async _prepareTask () {
+    this._teammate?.yieldToTask()
+    await this._greenSkills?.defense.stop(true)
+    const action = this._greenSkills?.currentAction
+    if (action && (this._policy.developerMode || action.currentStep?.skill === 'guard')) {
+      await this._greenSkills.stop('superseded')
+    }
+  }
+
+  /** Idle companionship (follow, pick up, glance) and teammate events; see teammate.js. */
+  _startTeammate () {
+    this._teammate?.stop()
+    this._teammate = new TeammateBehavior({
+      getBot: () => this._bot,
+      isBusy: () => Boolean(this._greenSkills?.currentAction || this._currentAction),
+      record: (type, message, data) => {
+        this._record(type, message, data)
+        this._changed()
+      },
+      GoalFollow: this._GoalFollow,
+      GoalNear: this._GoalNear,
+      isHostile: entity => isHostile(entity, this._policy)
+    })
+    this._teammate.enabled = this._teammateEnabled
+    this._teammate.start()
+  }
+
+  setTeammateEnabled (enabled) {
+    this._teammateEnabled = Boolean(enabled)
+    this._teammate?.setEnabled(this._teammateEnabled)
+    this._changed()
+    return this.getState()
   }
 
   async shutdown () {
@@ -184,6 +291,7 @@ class MinecraftAgentController extends EventEmitter {
       if (!active()) return
       this._configureSafeMovements(bot)
       this._greenSkills?.configure()
+      this._startTeammate()
       this._status = 'ready'
       this._authPrompt = null
       this._record('spawn', `${bot.username || 'AI 角色'} 已进入世界。`)
@@ -234,6 +342,8 @@ class MinecraftAgentController extends EventEmitter {
     bot.on('end', reason => {
       if (!active()) return
       this._bot = null
+      this._teammate?.stop()
+      this._teammate = null
       try { this._greenSkills?.dispose() } catch {}
       this._greenSkills = null
       this._currentAction = null
@@ -251,9 +361,9 @@ class MinecraftAgentController extends EventEmitter {
     movements.scafoldingBlocks = []
     if ('placeCost' in movements) movements.placeCost = 1000000
     bot.pathfinder.setMovements(movements)
-    bot.pathfinder.thinkTimeout = 2000
+    bot.pathfinder.thinkTimeout = 5000
     bot.pathfinder.tickTimeout = 30
-    bot.pathfinder.searchRadius = 64
+    bot.pathfinder.searchRadius = 96
   }
 
   _requireReady () {
@@ -360,12 +470,15 @@ class MinecraftAgentController extends EventEmitter {
 
   _record (type, message, data = null) {
     this._eventSequence += 1
-    this._events.push({ id: this._eventSequence, at: new Date().toISOString(), type, message: safeText(message, 600), data })
-    if (this._events.length > 100) this._events.splice(0, this._events.length - 100)
+    const event = { id: this._eventSequence, at: new Date().toISOString(), type, message: safeText(message, 600), data }
+    this._events.push(event)
+    this.emit('event', event)
+    if (this._events.length > 250) this._events.splice(0, this._events.length - 250)
     this._changed()
   }
 
   _changed () {
+    this._stateRevision += 1
     this.emit('changed')
   }
 

@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__computer__run_command",
+      "mcp__computer__screenshot"
+    ]
+  }
+}

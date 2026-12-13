@@ -3,34 +3,61 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Windows.Graphics.Capture;
 
 namespace Firefly.Companion.Game;
 
-internal sealed class GameCompanionCoordinator : IAsyncDisposable
+/// <summary>
+/// Runs one game (or video) companion session for as long as the user plays.
+///
+/// A single orchestrator loop decides when to look at the screen: up to
+/// <see cref="GameCompanionOptions.VisionConcurrency"/> vision requests run in parallel at the
+/// configured interval, also on static screens (Windows Graphics Capture sends no frames when
+/// nothing changes). Results that arrive out of order are skipped as superseded instead of
+/// starving the pipeline. Repeated vision failures open a circuit breaker with backoff; a capture
+/// that stops delivering frames is refreshed, and the session ends cleanly only after repeated
+/// refresh failures. Speaking never blocks the vision slots, and a story memory keeps the
+/// session's history so long sessions stay coherent.
+/// </summary>
+internal sealed partial class GameCompanionCoordinator : IAsyncDisposable
 {
-    private static readonly TimeSpan StableObservationInterval = TimeSpan.FromSeconds(60);
-    private static readonly TimeSpan ActiveObservationInterval = TimeSpan.FromSeconds(12);
+    private static readonly TimeSpan OrchestratorTick = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan HealthEvery = TimeSpan.FromSeconds(60);
     private readonly object _gate = new();
     private readonly SemaphoreSlim _stopGate = new(1, 1);
-    private readonly string _sessionId = Guid.NewGuid().ToString("N");
+    private readonly string _sessionId;
     private readonly GameCompanionOptions _options;
     private readonly GameCompanionDiagnostics _diagnostics;
     private readonly IGameVisionObserver _observer;
-    private readonly GameCaptureSession _capture;
+    private readonly IGameFrameSource _capture;
     private readonly GameSessionStateReducer _stateReducer = new();
     private readonly GameCommentaryPolicy _policy = new();
+    private readonly GameStoryMemory _story;
+    private readonly GameRuntimeTuning _tuning;
     private readonly Func<bool> _isUserSpeaking;
     private readonly Func<bool> _isCompanionBusy;
+    private readonly Func<DateTimeOffset?> _lastUserTurnAt;
     private readonly Func<GameCommentaryRequest, CancellationToken, Task<string?>> _speakCommentary;
     private readonly CancellationTokenSource _lifetimeCancellation = new();
-    private CancellationTokenSource? _activePipelineCancellation;
-    private Task? _activePipelineTask;
-    private IReadOnlyList<GameTemporalFrame>? _pendingMajorFrames;
+    private readonly List<Task> _inFlight = [];
+    private Task? _orchestrator;
+    private DateTimeOffset _startedAt;
     private DateTimeOffset _lastVisionRequestAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastRefreshAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastHealthAt = DateTimeOffset.MinValue;
+    private DateTimeOffset? _breakerOpenUntil;
+    private long _lastRequestedFrameId;
+    private long _lastAppliedFrameId;
     private long _lastMajorFrameId;
     private long _visionCalls;
-    private bool _pipelineRunning;
+    private long _visionSucceeded;
+    private long _visionFailed;
+    private long _visionSuperseded;
+    private double _averageVisionMs;
+    private int _consecutiveVisionFailures;
+    private int _breakerTrips;
+    private int _captureRefreshes;
+    private int _consecutiveRefreshFailures;
+    private int _speaking;
     private bool _running;
     private bool _paused;
     private double _lastSalience;
@@ -38,22 +65,31 @@ internal sealed class GameCompanionCoordinator : IAsyncDisposable
     private string _lastDecision = "waiting_for_observation";
     private string _windowName = string.Empty;
 
-    public GameCompanionCoordinator(
-        CompanionSettings settings,
+    /// <summary>Testable core: any frame source and observer, with timing scaled by <paramref name="tuning"/>.</summary>
+    internal GameCompanionCoordinator(
         GameCompanionOptions options,
+        IGameVisionObserver observer,
+        IGameFrameSource capture,
+        GameCompanionDiagnostics diagnostics,
         Func<bool> isUserSpeaking,
         Func<bool> isCompanionBusy,
-        Func<GameCommentaryRequest, CancellationToken, Task<string?>> speakCommentary)
+        Func<GameCommentaryRequest, CancellationToken, Task<string?>> speakCommentary,
+        Func<DateTimeOffset?>? lastUserTurnAt = null,
+        Func<string, string, CancellationToken, Task<string>>? summarize = null,
+        GameRuntimeTuning? tuning = null,
+        string? sessionId = null)
     {
-        if (!settings.IsVisionConfigured)
-            throw new InvalidOperationException("Game Companion requires a configured Vision provider.");
+        _sessionId = sessionId ?? Guid.NewGuid().ToString("N");
         _options = options;
+        _observer = observer;
+        _capture = capture;
+        _diagnostics = diagnostics;
         _isUserSpeaking = isUserSpeaking;
         _isCompanionBusy = isCompanionBusy;
         _speakCommentary = speakCommentary;
-        _diagnostics = new GameCompanionDiagnostics(settings.ProjectRoot);
-        _observer = new OpenAICompatibleGameVisionObserver(settings);
-        _capture = new GameCaptureSession(_sessionId, _diagnostics);
+        _lastUserTurnAt = lastUserTurnAt ?? (() => null);
+        _tuning = tuning ?? GameRuntimeTuning.Default;
+        _story = new GameStoryMemory(summarize, DateTimeOffset.UtcNow, _tuning.StorySummaryEvery, _tuning.Scale(_tuning.StorySummaryAtLeastEvery));
         _capture.FrameSelected += OnFrameSelected;
         _capture.CaptureEnded += OnCaptureEnded;
     }
@@ -64,38 +100,37 @@ internal sealed class GameCompanionCoordinator : IAsyncDisposable
     public string SessionId => _sessionId;
     public bool IsRunning => _running;
     public bool IsPaused => _paused;
+    public string WindowName => _windowName;
+    public GameStoryMemory Story => _story;
+    public int CommentaryCount => _policy.SpokenCount;
 
     public string BuildConversationContext() =>
-        GameCommentaryContextComposer.BuildConversationContext(_stateReducer.Current, _options);
+        GameCommentaryContextComposer.BuildConversationContext(_stateReducer.Current, _options, _story.BuildContext(DateTimeOffset.UtcNow));
 
-    public async Task StartAsync(GraphicsCaptureItem item, CancellationToken cancellationToken = default)
+    /// <summary>One sentence for long-term memory when the session ends (empty for short sessions).</summary>
+    public string BuildEpisode() => _story.BuildEpisode(_windowName, DateTimeOffset.UtcNow);
+
+    /// <summary>Starts the orchestrator for a frame source that is already delivering frames.</summary>
+    internal void StartOrchestrator(string windowName)
     {
-        if (_running)
-            throw new InvalidOperationException("Game Companion is already running.");
-        _windowName = item.DisplayName;
+        _windowName = windowName;
+        _startedAt = DateTimeOffset.UtcNow;
         _running = true;
         _paused = false;
-        try
+        _diagnostics.Write("commentary_policy_config", _sessionId, new
         {
-            await _capture.StartAsync(item, cancellationToken).ConfigureAwait(false);
-            _diagnostics.Write("commentary_policy_config", _sessionId, new
-            {
-                custom_frequency_enabled = _options.CustomFrequencyEnabled,
-                target_interval_seconds = _options.TargetIntervalSeconds,
-                minimum_interval_seconds = _options.MinimumIntervalSeconds,
-                maximum_per_ten_minutes = _options.MaximumPerTenMinutes,
-                minimum_score = _options.MinimumScore,
-                experimental_always_respond = _options.ExperimentalAlwaysRespond,
-                experimental_disable_stale_rejection = _options.ExperimentalDisableStaleRejection,
-                preset = _options.CommentaryMode.ToString()
-            });
-            PublishSnapshot();
-        }
-        catch
-        {
-            _running = false;
-            throw;
-        }
+            window = windowName,
+            preset = _options.CommentaryMode.ToString(),
+            custom_frequency_enabled = _options.CustomFrequencyEnabled,
+            target_interval_seconds = _options.TargetIntervalSeconds,
+            minimum_interval_seconds = _options.MinimumIntervalSeconds,
+            vision_interval_seconds = _options.EffectiveVisionIntervalSeconds,
+            vision_concurrency = _options.VisionConcurrency,
+            talk_during_cutscenes = _options.TalkDuringCutscenes,
+            experimental_always_respond = _options.ExperimentalAlwaysRespond,
+        });
+        _orchestrator = Task.Run(() => RunAsync(_lifetimeCancellation.Token));
+        PublishSnapshot();
     }
 
     public void SetPaused(bool paused)
@@ -104,19 +139,7 @@ internal sealed class GameCompanionCoordinator : IAsyncDisposable
             return;
         _paused = paused;
         _capture.SetPaused(paused);
-        if (paused)
-        {
-            lock (_gate)
-            {
-                _pendingMajorFrames = null;
-                _activePipelineCancellation?.Cancel();
-            }
-            _lastDecision = "paused";
-        }
-        else
-        {
-            _lastDecision = "resumed_waiting_for_event";
-        }
+        _lastDecision = paused ? "paused" : "resumed_waiting_for_event";
         PublishSnapshot();
     }
 
@@ -125,30 +148,25 @@ internal sealed class GameCompanionCoordinator : IAsyncDisposable
         await _stopGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (!_running && _activePipelineTask is null)
+            if (!_running && _orchestrator is null)
                 return;
             _running = false;
             _paused = false;
             _lifetimeCancellation.Cancel();
-            Task? pipeline;
+            Task[] pending;
             lock (_gate)
-            {
-                _pendingMajorFrames = null;
-                _activePipelineCancellation?.Cancel();
-                pipeline = _activePipelineTask;
-            }
+                pending = [.. _inFlight, .. _orchestrator is null ? Array.Empty<Task>() : [_orchestrator]];
             await _capture.StopAsync(reason).ConfigureAwait(false);
-            if (pipeline is not null)
+            try
             {
-                try
-                {
-                    await pipeline.ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                }
+                await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
             }
+            catch (Exception exception) when (exception is OperationCanceledException or TimeoutException)
+            {
+            }
+            _orchestrator = null;
             _lastDecision = $"stopped:{reason}";
+            WriteHealth("session_health_final");
             PublishSnapshot();
             SessionEnded?.Invoke(this, reason);
         }
@@ -158,193 +176,302 @@ internal sealed class GameCompanionCoordinator : IAsyncDisposable
         }
     }
 
-    private void OnFrameSelected(object? sender, GameTemporalFrame frame)
-    {
-        if (!_running || _paused)
-            return;
-        IReadOnlyList<GameTemporalFrame> frames = _capture.TemporalFrames;
-        if (frame.SelectionReason == "major_scene_change")
-            Interlocked.Exchange(ref _lastMajorFrameId, frame.CaptureFrameId);
-        PublishSnapshot();
-        TryStartPipeline(frames, frame.SelectionReason == "major_scene_change");
-    }
+    // ------------------------------------------------------------------ orchestrator
 
-    private void TryStartPipeline(IReadOnlyList<GameTemporalFrame> frames, bool major)
+    private async Task RunAsync(CancellationToken cancellationToken)
     {
-        if (!_running || _paused || frames.Count < 2)
-            return;
-        lock (_gate)
+        DateTimeOffset lastPublish = DateTimeOffset.MinValue;
+        while (!cancellationToken.IsCancellationRequested)
         {
-            if (_pipelineRunning)
+            try
             {
-                if (major)
-                    _pendingMajorFrames = frames.ToArray();
-                return;
+                DateTimeOffset now = DateTimeOffset.UtcNow;
+                await WatchCaptureAsync(now).ConfigureAwait(false);
+                if (!_running)
+                    break;
+                if (!_paused)
+                    TryStartVisionRequest(now);
+                if (now - _lastHealthAt >= _tuning.Scale(HealthEvery))
+                {
+                    _lastHealthAt = now;
+                    WriteHealth("session_health");
+                }
+                if (now - lastPublish >= TimeSpan.FromSeconds(2))
+                {
+                    lastPublish = now;
+                    PublishSnapshot();
+                }
+                await Task.Delay(_tuning.Scale(OrchestratorTick), cancellationToken).ConfigureAwait(false);
             }
-
-            TimeSpan elapsed = DateTimeOffset.UtcNow - _lastVisionRequestAt;
-            string newestReason = frames[^1].SelectionReason;
-            TimeSpan minimumInterval = ResolveObservationInterval(newestReason);
-            if (_visionCalls > 0 && !major && elapsed < minimumInterval)
-                return;
-
-            _pipelineRunning = true;
-            _lastVisionRequestAt = DateTimeOffset.UtcNow;
-            _activePipelineTask = RunPipelineAsync(frames.ToArray());
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception exception)
+            {
+                // the orchestrator must survive anything a single iteration throws
+                _diagnostics.Write("orchestrator_error", _sessionId, new { error = exception.Message });
+                await Task.Delay(TimeSpan.FromSeconds(1), CancellationToken.None).ConfigureAwait(false);
+            }
         }
     }
 
-    private async Task RunPipelineAsync(IReadOnlyList<GameTemporalFrame> frames)
+    /// <summary>Refreshes a capture that stopped delivering frames; ends the session after repeated failures.</summary>
+    private async Task WatchCaptureAsync(DateTimeOffset now)
     {
-        CancellationTokenSource pipelineCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCancellation.Token);
+        if (_paused)
+            return;
+        DateTimeOffset lastFrame = _capture.LastFrameAt ?? _startedAt;
+        if (now - lastFrame < _tuning.Scale(_tuning.FrameStall) || now - _lastRefreshAt < _tuning.Scale(_tuning.RefreshEvery))
+            return;
+        _lastRefreshAt = now;
+        bool refreshed = await _capture.RefreshAsync().ConfigureAwait(false);
+        _captureRefreshes++;
+        _consecutiveRefreshFailures = refreshed ? 0 : _consecutiveRefreshFailures + 1;
+        _diagnostics.Write(refreshed ? "capture_refresh" : "capture_refresh_failed", _sessionId, new
+        {
+            seconds_without_frames = Math.Round((now - lastFrame).TotalSeconds),
+            consecutive_failures = _consecutiveRefreshFailures,
+        });
+        if (_consecutiveRefreshFailures >= 3)
+            _ = StopAsync("capture_failed");
+    }
+
+    private void TryStartVisionRequest(DateTimeOffset now)
+    {
+        IReadOnlyList<GameTemporalFrame> frames = _capture.TemporalFrames;
+        if (frames.Count < 2)
+            return;
+        if (_breakerOpenUntil is DateTimeOffset open && now < open)
+            return;
+        long newest = frames[^1].CaptureFrameId;
+        bool major = Interlocked.Read(ref _lastMajorFrameId) > _lastRequestedFrameId;
+        TimeSpan interval = _tuning.Scale(TimeSpan.FromSeconds(_options.EffectiveVisionIntervalSeconds));
+        TimeSpan sinceLast = now - _lastVisionRequestAt;
+        bool due = major ? sinceLast >= _tuning.Scale(TimeSpan.FromSeconds(2)) : sinceLast >= interval;
+        // unchanged screen: still look now and then, so a paused or slow scene keeps company too
+        bool stale = newest <= _lastRequestedFrameId;
+        if (!due || stale && sinceLast < TimeSpan.FromTicks(Math.Max(interval.Ticks * 3, _tuning.Scale(TimeSpan.FromSeconds(30)).Ticks)))
+            return;
         lock (_gate)
-            _activePipelineCancellation = pipelineCancellation;
+        {
+            _inFlight.RemoveAll(task => task.IsCompleted);
+            if (_inFlight.Count >= Math.Clamp(_options.VisionConcurrency, 1, 4))
+                return;
+            _lastVisionRequestAt = now;
+            _lastRequestedFrameId = newest;
+            GameTemporalFrame[] snapshot = frames.ToArray();
+            _inFlight.Add(Task.Run(() => RunVisionAsync(snapshot)));
+        }
+    }
+
+    private async Task RunVisionAsync(IReadOnlyList<GameTemporalFrame> frames)
+    {
+        CancellationToken cancellationToken = _lifetimeCancellation.Token;
+        long call = Interlocked.Increment(ref _visionCalls);
+        _diagnostics.Write("observer_request", _sessionId, new
+        {
+            observer_request = call,
+            frame_count = frames.Count,
+            oldest_frame_id = frames[0].CaptureFrameId,
+            newest_frame_id = frames[^1].CaptureFrameId,
+            newest_selection_reason = frames[^1].SelectionReason,
+        });
+        GameObserverResult result;
         try
         {
-            long visionCall = Interlocked.Increment(ref _visionCalls);
-            _diagnostics.Write("observer_request", _sessionId, new
-            {
-                observer_request = visionCall,
-                frame_count = frames.Count,
-                oldest_frame_id = frames[0].CaptureFrameId,
-                newest_frame_id = frames[^1].CaptureFrameId,
-                newest_selection_reason = frames[^1].SelectionReason
-            });
-            PublishSnapshot();
-            GameObserverResult result = await _observer.AnalyzeFramesAsync(
-                frames,
-                _stateReducer.Current,
-                pipelineCancellation.Token).ConfigureAwait(false);
-            if (!_running || _paused)
-                return;
+            result = await _observer.AnalyzeFramesAsync(frames, _stateReducer.Current, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception exception)
+        {
+            RecordVisionFailure(exception.Message);
+            return;
+        }
+        RecordVisionSuccess(result.TotalMilliseconds);
+        if (!_running || _paused)
+            return;
 
-            long newestMajorFrame = Interlocked.Read(ref _lastMajorFrameId);
-            string requestSelectionReason = frames[^1].SelectionReason;
-            if (!_options.ExperimentalDisableStaleRejection &&
-                GameObservationFreshnessPolicy.ShouldRejectAfterNewerMajorFrame(
-                result.NewestFrameId,
-                newestMajorFrame,
-                requestSelectionReason))
+        GameSessionState state;
+        lock (_gate)
+        {
+            if (result.NewestFrameId <= _lastAppliedFrameId)
             {
-                _lastDecision = "stale_observation_after_major_event";
-                _diagnostics.Write("observation_rejected", _sessionId, new
-                {
-                    observation_id = result.ObservationId,
-                    reason = _lastDecision,
-                    request_selection_reason = requestSelectionReason,
-                    observation_newest_frame_id = result.NewestFrameId,
-                    newest_major_frame_id = newestMajorFrame
-                });
-                PublishSnapshot();
+                // a parallel request with newer frames already answered
+                Interlocked.Increment(ref _visionSuperseded);
+                _diagnostics.Write("observation_superseded", _sessionId, new { observation_id = result.ObservationId, newest_frame_id = result.NewestFrameId });
                 return;
             }
+            _lastAppliedFrameId = result.NewestFrameId;
+            state = _stateReducer.Apply(result);
+        }
+        _story.Add(result);
+        _story.MaybeSummarize(DateTimeOffset.UtcNow, cancellationToken);
+        _lastSalience = result.Observation.Salience;
+        _diagnostics.Write("observer_result", _sessionId, new
+        {
+            observation_id = result.ObservationId,
+            observer_latency_ms = result.TotalMilliseconds,
+            observation_type = result.Observation.SceneType,
+            scene_summary = result.Observation.SceneSummary,
+            visible_events = result.Observation.VisibleEvents,
+            salience = result.Observation.Salience,
+            confidence = result.Observation.Confidence,
+            death_count = state.DeathCount,
+        });
+        await ConsiderCommentaryAsync(result, state, cancellationToken).ConfigureAwait(false);
+        PublishSnapshot();
+    }
 
-            GameSessionState state = _stateReducer.Apply(result);
-            _lastSalience = result.Observation.Salience;
-            _diagnostics.Write("observer_result", _sessionId, new
-            {
-                observation_id = result.ObservationId,
-                observer_latency_ms = result.TotalMilliseconds,
-                observation_type = result.Observation.SceneType,
-                scene_summary = result.Observation.SceneSummary,
-                visible_events = result.Observation.VisibleEvents,
-                salience = result.Observation.Salience,
-                confidence = result.Observation.Confidence,
-                uncertainty = result.Observation.Uncertainty,
-                death_count = state.DeathCount
-            });
-
-            GameCommentaryDecision decision = _policy.Evaluate(
-                result,
-                state,
-                _options,
-                _isUserSpeaking(),
-                _isCompanionBusy(),
-                DateTimeOffset.UtcNow);
-            _lastPolicyScore = decision.Score;
-            _lastDecision = decision.Accepted ? "accepted_waiting_for_character" : decision.Reason;
-            _diagnostics.Write("commentary_candidate", _sessionId, new
-            {
-                observation_id = result.ObservationId,
-                candidate_id = decision.CandidateId,
-                policy_score = decision.Score,
-                accepted = decision.Accepted,
-                rejection_reason = decision.Accepted ? string.Empty : decision.Reason,
-                recommendation = decision.Recommendation
-            });
-            PublishSnapshot();
-            if (!decision.Accepted)
-                return;
-
-            if (_isUserSpeaking() || _isCompanionBusy())
-            {
-                _lastDecision = "dropped_before_character_turn_busy";
-                _diagnostics.Write("commentary_rejected", _sessionId, new
-                {
-                    observation_id = result.ObservationId,
-                    candidate_id = decision.CandidateId,
-                    reason = _lastDecision
-                });
-                PublishSnapshot();
-                return;
-            }
-
+    private async Task ConsiderCommentaryAsync(GameObserverResult result, GameSessionState state, CancellationToken cancellationToken)
+    {
+        if (Volatile.Read(ref _speaking) == 1)
+        {
+            _lastDecision = "already_speaking";
+            return;
+        }
+        GameCommentaryDecision decision = _policy.Evaluate(
+            result, state, _options, _isUserSpeaking(), _isCompanionBusy(), DateTimeOffset.UtcNow, _lastUserTurnAt());
+        _lastPolicyScore = decision.Score;
+        _lastDecision = decision.Accepted ? "accepted_waiting_for_character" : decision.Reason;
+        _diagnostics.Write("commentary_candidate", _sessionId, new
+        {
+            observation_id = result.ObservationId,
+            candidate_id = decision.CandidateId,
+            policy_score = decision.Score,
+            accepted = decision.Accepted,
+            reason = decision.Reason,
+            recommendation = decision.Recommendation,
+        });
+        if (!decision.Accepted || Interlocked.CompareExchange(ref _speaking, 1, 0) != 0)
+            return;
+        try
+        {
+            DateTimeOffset now = DateTimeOffset.UtcNow;
             GameCommentaryRequest request = GameCommentaryContextComposer.Build(
-                _sessionId,
-                result,
-                state,
-                decision,
-                _options);
-            string? response = await _speakCommentary(request, pipelineCancellation.Token).ConfigureAwait(false);
+                _sessionId, result, state, decision, _options, _story.BuildContext(now), now - result.ObservedAt);
+            string? response = await _speakCommentary(request, cancellationToken).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(response))
             {
-                _lastDecision = "character_turn_not_started";
-                PublishSnapshot();
+                _lastDecision = "character_turn_not_started_or_skipped";
                 return;
             }
-            _policy.MarkSpoken(decision, DateTimeOffset.UtcNow);
+            DateTimeOffset spokenAt = DateTimeOffset.UtcNow;
+            _policy.MarkSpoken(decision, spokenAt);
+            _story.AddSpoken(spokenAt, response);
             _lastDecision = "commentary_spoken";
             _diagnostics.Write("commentary_spoken", _sessionId, new
             {
                 observation_id = result.ObservationId,
                 candidate_id = decision.CandidateId,
+                reason = decision.Reason,
+                recommendation = decision.Recommendation,
                 character_response = response,
-                next_commentary_allowed_at = _policy.GetNextAllowedAt(_options)
             });
-            PublishSnapshot();
         }
-        catch (OperationCanceledException) when (pipelineCancellation.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            _diagnostics.Write("pipeline_cancelled", _sessionId, new { });
         }
         catch (Exception exception)
         {
-            _lastDecision = "pipeline_error";
-            _diagnostics.Write("pipeline_error", _sessionId, new { error = exception.Message });
-            PublishSnapshot();
+            _lastDecision = "commentary_error";
+            _diagnostics.Write("commentary_error", _sessionId, new { error = exception.Message });
         }
         finally
         {
-            IReadOnlyList<GameTemporalFrame>? pending;
-            lock (_gate)
-            {
-                if (ReferenceEquals(_activePipelineCancellation, pipelineCancellation))
-                    _activePipelineCancellation = null;
-                _pipelineRunning = false;
-                _activePipelineTask = null;
-                pending = _pendingMajorFrames;
-                _pendingMajorFrames = null;
-            }
-            pipelineCancellation.Dispose();
-            if (pending is not null && _running && !_paused)
-                TryStartPipeline(pending, major: true);
+            Volatile.Write(ref _speaking, 0);
         }
+    }
+
+    private void RecordVisionSuccess(double milliseconds)
+    {
+        Interlocked.Increment(ref _visionSucceeded);
+        lock (_gate)
+        {
+            _consecutiveVisionFailures = 0;
+            _breakerTrips = 0;
+            _breakerOpenUntil = null;
+            _averageVisionMs = _averageVisionMs <= 0 ? milliseconds : _averageVisionMs * 0.8 + milliseconds * 0.2;
+        }
+    }
+
+    private void RecordVisionFailure(string error)
+    {
+        Interlocked.Increment(ref _visionFailed);
+        DateTimeOffset? openUntil = null;
+        lock (_gate)
+        {
+            _consecutiveVisionFailures++;
+            if (_consecutiveVisionFailures >= 3)
+            {
+                double seconds = Math.Min(160, 20 * Math.Pow(2, _breakerTrips));
+                _breakerTrips++;
+                _consecutiveVisionFailures = 0;
+                _breakerOpenUntil = DateTimeOffset.UtcNow + _tuning.Scale(TimeSpan.FromSeconds(seconds));
+                openUntil = _breakerOpenUntil;
+            }
+        }
+        _lastDecision = "vision_error";
+        _diagnostics.Write("pipeline_error", _sessionId, new { error });
+        if (openUntil is DateTimeOffset until)
+            _diagnostics.Write("vision_breaker_open", _sessionId, new { until, trips = _breakerTrips });
+    }
+
+    private void OnFrameSelected(object? sender, GameTemporalFrame frame)
+    {
+        if (frame.SelectionReason == "major_scene_change")
+            Interlocked.Exchange(ref _lastMajorFrameId, frame.CaptureFrameId);
     }
 
     private void OnCaptureEnded(object? sender, string reason)
     {
         if (reason == "window_closed" && _running)
             _ = StopAsync(reason);
+    }
+
+    public GameCompanionHealth Health
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return new GameCompanionHealth(
+                    _capture.LastFrameAt,
+                    Interlocked.Read(ref _visionSucceeded),
+                    Interlocked.Read(ref _visionFailed),
+                    Interlocked.Read(ref _visionSuperseded),
+                    _averageVisionMs,
+                    _inFlight.Count(task => !task.IsCompleted),
+                    _breakerOpenUntil,
+                    _captureRefreshes,
+                    _policy.SpokenCount,
+                    _story.StorySoFar);
+            }
+        }
+    }
+
+    private void WriteHealth(string name)
+    {
+        GameCompanionHealth health = Health;
+        _diagnostics.Write(name, _sessionId, new
+        {
+            minutes = Math.Round((DateTimeOffset.UtcNow - _startedAt).TotalMinutes, 1),
+            captured_frames = _capture.CapturedFrames,
+            last_frame_seconds_ago = health.LastFrameAt is DateTimeOffset frame ? Math.Round((DateTimeOffset.UtcNow - frame).TotalSeconds) : -1,
+            vision_succeeded = health.VisionSucceeded,
+            vision_failed = health.VisionFailed,
+            vision_superseded = health.VisionSuperseded,
+            vision_average_ms = Math.Round(health.AverageVisionMilliseconds),
+            breaker_open = health.BreakerOpenUntil is DateTimeOffset until && until > DateTimeOffset.UtcNow,
+            capture_refreshes = health.CaptureRefreshes,
+            commentary = health.CommentaryCount,
+            story_moments = _story.MomentCount,
+            story_summary_failures = _story.SummaryFailures,
+            story_chars = health.Story.Length,
+        });
     }
 
     private void PublishSnapshot()
@@ -366,21 +493,7 @@ internal sealed class GameCompanionCoordinator : IAsyncDisposable
             _lastSalience,
             _lastPolicyScore,
             _lastDecision,
-            _policy.GetNextAllowedAt(_options)));
-    }
-
-    private TimeSpan ResolveObservationInterval(string newestReason)
-    {
-        if (!_options.CustomFrequencyEnabled)
-            return newestReason == "stable_heartbeat" ? StableObservationInterval : ActiveObservationInterval;
-
-        double targetSeconds = Math.Clamp(_options.TargetIntervalSeconds, 10, 600);
-        if (newestReason == "stable_heartbeat")
-            return TimeSpan.FromSeconds(Math.Min(StableObservationInterval.TotalSeconds, targetSeconds));
-
-        return TimeSpan.FromSeconds(Math.Min(
-            ActiveObservationInterval.TotalSeconds,
-            Math.Max(6, targetSeconds / 2)));
+            _policy.GetNextAllowedAt(_options)) { Health = Health });
     }
 
     public async ValueTask DisposeAsync()
@@ -394,4 +507,17 @@ internal sealed class GameCompanionCoordinator : IAsyncDisposable
         _lifetimeCancellation.Dispose();
         _stopGate.Dispose();
     }
+}
+
+/// <summary>Timing knobs; tests shrink them with <see cref="TimeScale"/> to simulate hours in seconds.</summary>
+internal sealed record GameRuntimeTuning(
+    double TimeScale,
+    TimeSpan FrameStall,
+    TimeSpan RefreshEvery,
+    int StorySummaryEvery,
+    TimeSpan StorySummaryAtLeastEvery)
+{
+    public static GameRuntimeTuning Default { get; } = new(1, TimeSpan.FromSeconds(25), TimeSpan.FromSeconds(45), 8, TimeSpan.FromMinutes(4));
+
+    public TimeSpan Scale(TimeSpan span) => TimeSpan.FromTicks((long)(span.Ticks * TimeScale));
 }

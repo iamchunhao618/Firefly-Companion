@@ -382,14 +382,26 @@
                                 Content="发送" />
                     </Grid>
 
-                    <Button x:Name="CompanionVoiceButton"
-                            Grid.Row="3"
-                            MinHeight="32"
-                            HorizontalAlignment="Stretch"
-                            PointerCanceled="CompanionVoiceButton_PointerCanceled"
-                            PointerPressed="CompanionVoiceButton_PointerPressed"
-                            PointerReleased="CompanionVoiceButton_PointerReleased"
-                            Content="按住 F2 说话" />
+                    <Grid Grid.Row="3" ColumnSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="CompanionVoiceButton"
+                                MinHeight="32"
+                                HorizontalAlignment="Stretch"
+                                PointerCanceled="CompanionVoiceButton_PointerCanceled"
+                                PointerPressed="CompanionVoiceButton_PointerPressed"
+                                PointerReleased="CompanionVoiceButton_PointerReleased"
+                                Content="按住 F2 说话" />
+                        <Button x:Name="CompanionSkipVoiceButton"
+                                Grid.Column="1"
+                                MinWidth="88"
+                                MinHeight="32"
+                                Click="CompanionSkipVoiceButton_Click"
+                                Content="跳过语音"
+                                ToolTipService.ToolTip="立即停止本轮语音，文字继续" />
+                    </Grid>
                 </Grid>
 
                 <Grid x:Name="EventsDrawerView"
@@ -482,8 +494,23 @@
                                       Header="显示回复气泡"
                                       Toggled="SpeechBubbleToggle_Toggled" />
                         <ToggleSwitch x:Name="ProactiveEventsToggle"
-                                      Header="启用低频主动互动"
+                                      Header="启用主动互动"
                                       Toggled="ProactiveEventsToggle_Toggled" />
+                        <ComboBox x:Name="ProactivityLevelComboBox"
+                                  HorizontalAlignment="Stretch"
+                                  Header="主动性"
+                                  SelectionChanged="ProactivityLevelComboBox_SelectionChanged">
+                            <ComboBoxItem Content="安静：只在明显合适时开口" />
+                            <ComboBoxItem Content="平衡：偶尔主动聊几句" />
+                            <ComboBoxItem Content="活跃：经常主动找话题" />
+                            <ComboBoxItem Content="话痨：几乎一直陪着说话" />
+                        </ComboBox>
+                        <ToggleSwitch x:Name="ProactiveVoiceToggle"
+                                      Header="主动开口时出声"
+                                      Toggled="ProactiveVoiceToggle_Toggled" />
+                        <ToggleSwitch x:Name="ProactiveAwarenessToggle"
+                                      Header="留意我正在用的程序（只识别类别，不记录）"
+                                      Toggled="ProactiveAwarenessToggle_Toggled" />
                         <Grid>
                             <TextBlock Foreground="White" Text="气泡停留时间" />
                             <TextBlock x:Name="BubbleDurationValueText"
@@ -692,11 +719,11 @@
                                     Content="打开日志目录" />
                             <Button HorizontalAlignment="Stretch"
                                     Click="DeveloperCheckEvents_Click"
-                                    Content="立即检查主动事件候选" />
+                                    Content="让角色现在主动说一句（测试）" />
                             <TextBlock x:Name="EventDiagnosticsText"
                                        FontSize="10"
                                        Foreground="#AFFFFFFF"
-                                       Text="Event Engine 尚未检查"
+                                       Text="主动互动引擎尚未检查"
                                        TextWrapping="Wrap" />
                             <Border Padding="9" Background="#18FFFFFF" CornerRadius="9">
                                 <StackPanel Spacing="4">

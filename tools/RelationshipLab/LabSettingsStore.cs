@@ -13,13 +13,18 @@ internal sealed record GameCommentaryLabSettings(
     int MaximumPerTenMinutes,
     double MinimumScore,
     bool ExperimentalAlwaysRespond = false,
-    bool ExperimentalDisableStaleRejection = false)
+    bool ExperimentalDisableStaleRejection = false,
+    bool TalkDuringCutscenes = true,
+    double VisionIntervalSeconds = 0,
+    int VisionConcurrency = 2)
 {
     public GameCommentaryLabSettings Normalize()
     {
         int target = Math.Clamp(TargetIntervalSeconds, 10, 600);
         return this with
         {
+            VisionIntervalSeconds = VisionIntervalSeconds <= 0 ? 0 : Math.Clamp(VisionIntervalSeconds, 1, 120),
+            VisionConcurrency = Math.Clamp(VisionConcurrency, 1, 4),
             TargetIntervalSeconds = target,
             MinimumIntervalSeconds = Math.Clamp(MinimumIntervalSeconds, 5, target),
             MaximumPerTenMinutes = Math.Clamp(MaximumPerTenMinutes, 1, 60),
@@ -63,6 +68,20 @@ internal sealed record YouTubeCommentaryLabSettings(
 /// Lab deliberately preserves every unrelated setting so it can safely run
 /// alongside the desktop application.
 /// </summary>
+/// <summary>The proactive-interaction keys of user-settings.json, as the desktop app reads them.</summary>
+internal sealed record ProactiveLabSettings(
+    bool Enabled,
+    int Level,
+    bool Voice,
+    bool ActivityAwareness,
+    bool ShareWindowTitles,
+    TimeOnly QuietStart,
+    TimeOnly QuietEnd)
+{
+    public Firefly.Companion.Proactive.ProactiveSettings ToEngineSettings() =>
+        new(Enabled ? Level : 0, Voice, ActivityAwareness, ShareWindowTitles, QuietStart, QuietEnd);
+}
+
 internal sealed class LabSettingsStore
 {
     private readonly string _settingsPath;
@@ -72,17 +91,17 @@ internal sealed class LabSettingsStore
 
     public string ActiveCharacterId => ReadString("activeCharacterId", "firefly");
 
-    public EventPolicySettings LoadEventPolicy()
+    public ProactiveLabSettings LoadProactiveSettings()
     {
         JsonObject? root = ReadRoot();
-        return new EventPolicySettings(
+        return new ProactiveLabSettings(
             ReadBoolean(root, "enableProactiveEvents", true),
-            ReadInteger(root, "proactiveMaxEventsPerDay", 2),
-            ReadDouble(root, "proactiveMinimumIntervalHours", 8),
+            Math.Clamp(ReadInteger(root, "proactivityLevel", 2), 1, 4),
+            ReadBoolean(root, "proactiveVoice", true),
+            ReadBoolean(root, "proactiveActivityAwareness", true),
+            ReadBoolean(root, "proactiveShareWindowTitles", false),
             ReadTime(root, "proactiveQuietHoursStart", new TimeOnly(23, 0)),
-            ReadTime(root, "proactiveQuietHoursEnd", new TimeOnly(8, 0)),
-            ReadDouble(root, "proactiveMemoryCallbackProbability", 0.35),
-            ReadDouble(root, "proactiveAbsenceProbability", 0.18)).Normalize();
+            ReadTime(root, "proactiveQuietHoursEnd", new TimeOnly(8, 0)));
     }
 
     public GameCommentaryLabSettings LoadGameCommentarySettings()
@@ -95,7 +114,10 @@ internal sealed class LabSettingsStore
             ReadInteger(root, "gameCommentaryMaximumPerTenMinutes", 20),
             ReadDouble(root, "gameCommentaryMinimumScore", 0.42),
             ReadBoolean(root, "gameExperimentalAlwaysRespond", false),
-            ReadBoolean(root, "gameExperimentalDisableStaleRejection", false)).Normalize();
+            ReadBoolean(root, "gameExperimentalDisableStaleRejection", false),
+            ReadBoolean(root, "gameTalkDuringCutscenes", true),
+            ReadDouble(root, "gameVisionIntervalSeconds", 0),
+            ReadInteger(root, "gameVisionConcurrency", 2)).Normalize();
     }
 
     public void SaveGameCommentarySettings(GameCommentaryLabSettings settings)
@@ -109,6 +131,9 @@ internal sealed class LabSettingsStore
         root["gameCommentaryMinimumScore"] = normalized.MinimumScore;
         root["gameExperimentalAlwaysRespond"] = normalized.ExperimentalAlwaysRespond;
         root["gameExperimentalDisableStaleRejection"] = normalized.ExperimentalDisableStaleRejection;
+        root["gameTalkDuringCutscenes"] = normalized.TalkDuringCutscenes;
+        root["gameVisionIntervalSeconds"] = normalized.VisionIntervalSeconds;
+        root["gameVisionConcurrency"] = normalized.VisionConcurrency;
         SaveRoot(root);
     }
 
@@ -141,18 +166,16 @@ internal sealed class LabSettingsStore
         SaveRoot(root);
     }
 
-    public void SaveEventPolicy(EventPolicySettings policy)
+    public void SaveProactiveSettings(ProactiveLabSettings settings)
     {
-        EventPolicySettings normalized = policy.Normalize();
         JsonObject root = ReadRoot() ?? [];
-        root["enableProactiveEvents"] = normalized.Enabled;
-        root["proactiveMaxEventsPerDay"] = normalized.MaxEventsPerDay;
-        root["proactiveMinimumIntervalHours"] = normalized.MinimumIntervalHours;
-        root["proactiveQuietHoursStart"] = normalized.QuietHoursStart.ToString("HH:mm", CultureInfo.InvariantCulture);
-        root["proactiveQuietHoursEnd"] = normalized.QuietHoursEnd.ToString("HH:mm", CultureInfo.InvariantCulture);
-        root["proactiveMemoryCallbackProbability"] = normalized.MemoryCallbackProbability;
-        root["proactiveAbsenceProbability"] = normalized.AbsenceProbability;
-
+        root["enableProactiveEvents"] = settings.Enabled;
+        root["proactivityLevel"] = Math.Clamp(settings.Level, 1, 4);
+        root["proactiveVoice"] = settings.Voice;
+        root["proactiveActivityAwareness"] = settings.ActivityAwareness;
+        root["proactiveShareWindowTitles"] = settings.ShareWindowTitles;
+        root["proactiveQuietHoursStart"] = settings.QuietStart.ToString("HH:mm", CultureInfo.InvariantCulture);
+        root["proactiveQuietHoursEnd"] = settings.QuietEnd.ToString("HH:mm", CultureInfo.InvariantCulture);
         SaveRoot(root);
     }
 

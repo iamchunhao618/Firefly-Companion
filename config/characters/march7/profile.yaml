@@ -3,6 +3,9 @@
 id: march7
 display_name: 三月七
 character_config: config/characters/march7/character.yaml
+# Optional modular persona (local, Git-ignored). When the folder is missing the
+# character_config YAML above is used instead.
+persona_directory: config/characters/march7/persona
 avatar_directory: .runtime/characters/march7/avatar
 avatar_model_name: march7-local
 emotion_map: .runtime/characters/march7/avatar/emotion_map.yaml

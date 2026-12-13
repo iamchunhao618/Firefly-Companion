@@ -20,6 +20,8 @@ Phase 4 为现有的文字对话、长期记忆、流式 GPT-SoVITS、Live2D 表
 
 F2 是应用内快捷键，因此需要让 Firefly 主窗口保持焦点；按钮提供了等价的鼠标/触控入口。小于 `WHISPER_MIN_RECORDING_MS`（默认 350 ms）的录音会被丢弃，不会发送到模型。
 
+“按住 F2 说话”右侧的“跳过语音”可立即停止当前回复仍在生成、排队或播放的 GPT-SoVITS 音频。它使用独立于对话回合的取消链路，因此只跳过本轮语音，不会截断流式文字、取消记忆更新、停止 Minecraft 任务，也不会关闭下一轮语音。
+
 ## 本地 Whisper 服务
 
 `scripts/whisper_server.py` 使用已存在的 Python 运行时和 `faster-whisper`，只监听 `127.0.0.1:10300`。桌面端只向该 loopback 地址发送 WAV，不会把原始录音交给 LLM Provider。为适配 PyAV，服务会在单次转写期间创建临时 WAV，并在请求结束后删除。

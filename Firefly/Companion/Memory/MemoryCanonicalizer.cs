@@ -92,6 +92,15 @@ internal static class MemoryCanonicalizer
             return false;
         }
 
+        // Identity slots hold a short value, never a clause: live testing stored
+        // "name = 今天真的好累，加班到很晚…" from an LLM extraction.
+        if (predicate is "name" or "birthday" or "location" or "occupation" &&
+            (value.Length > 20 || value.IndexOfAny(['，', ',', '。', '！', '？', '我']) >= 0))
+        {
+            reason = "semantic_slot_value_is_not_a_short_value";
+            return false;
+        }
+
         bool contextualAnswer = IsContextualAnswer(sourceText, predicate, recentConversation);
         if (IsQuestionLike(sourceText) && !HasExplicitSelfAssertion(sourceText))
         {
@@ -152,6 +161,39 @@ internal static class MemoryCanonicalizer
             Content = source,
             Importance = Math.Clamp(candidate.Importance, 0.45, 1),
             Emotion = emotion,
+            Tags = candidate.Tags
+                .Select(tag => tag.Trim())
+                .Where(tag => tag.Length is > 0 and <= 48)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(12)
+                .ToArray()
+        };
+        return true;
+    }
+
+    /// <summary>
+    /// Looser episodic check for memory v4, whose reconciliation and decay absorb
+    /// noise: any first-person statement of 8-500 characters the extractor marked
+    /// as an event. Content is still the user's own words.
+    /// </summary>
+    public static bool TryNormalizeEpisodicForGraph(
+        EpisodicMemoryCandidate candidate,
+        string sourceText,
+        out EpisodicMemoryCandidate normalized)
+    {
+        if (TryNormalizeEpisodic(candidate, sourceText, out normalized, out _))
+            return true;
+        string source = TrimPunctuation(sourceText);
+        normalized = candidate;
+        if (source.Length is < 8 or > 500 || !source.Contains('我') || IsLowSignalObject(source))
+            return false;
+        normalized = candidate with
+        {
+            Content = source,
+            Importance = Math.Clamp(candidate.Importance, 0.3, 0.8),
+            Emotion = candidate.Emotion.Trim().ToLowerInvariant() is "positive" or "negative"
+                ? candidate.Emotion.Trim().ToLowerInvariant()
+                : "neutral",
             Tags = candidate.Tags
                 .Select(tag => tag.Trim())
                 .Where(tag => tag.Length is > 0 and <= 48)
@@ -232,10 +274,13 @@ internal static class MemoryCanonicalizer
             bool asksDislike = query.Contains("不喜欢", StringComparison.Ordinal) || query.Contains("讨厌", StringComparison.Ordinal);
             return asksDislike == (predicate == "disliked_food") ? 1 : 0.2;
         }
-        if ((query.Contains("项目", StringComparison.Ordinal) || query.Contains("在做什么", StringComparison.Ordinal)) &&
+        if ((query.Contains("项目", StringComparison.Ordinal) || query.Contains("在做什么", StringComparison.Ordinal) ||
+             query.Contains("在忙", StringComparison.Ordinal) || query.Contains("忙什么", StringComparison.Ordinal)) &&
             predicate == "current_project")
             return 1;
-        if ((query.Contains("名字", StringComparison.Ordinal) || query.Contains("称呼", StringComparison.Ordinal) || query.Contains("叫我", StringComparison.Ordinal)) &&
+        if ((query.Contains("名字", StringComparison.Ordinal) || query.Contains("称呼", StringComparison.Ordinal) ||
+             query.Contains("叫我", StringComparison.Ordinal) || query.Contains("我叫", StringComparison.Ordinal)) &&
+            !query.Contains("你叫", StringComparison.Ordinal) && !query.Contains("你的名字", StringComparison.Ordinal) &&
             predicate == "name")
             return 1;
         if ((query.Contains("软件", StringComparison.Ordinal) || query.Contains("编辑器", StringComparison.Ordinal)) &&

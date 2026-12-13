@@ -104,7 +104,7 @@ internal sealed class EventStore : IDisposable
         command.Parameters.AddWithValue("$updatedAt", FormatDate(now));
         command.Parameters.AddWithValue("$content", (object?)deliveredContent ?? DBNull.Value);
         command.Parameters.AddWithValue("$rejection", (object?)rejectionReason ?? DBNull.Value);
-        command.Parameters.AddWithValue("$handled", status is CompanionEventStatuses.Sent or CompanionEventStatuses.Ignored or CompanionEventStatuses.Expired ? 1 : 0);
+        command.Parameters.AddWithValue("$handled", status is CompanionEventStatuses.Sent or CompanionEventStatuses.Ignored or CompanionEventStatuses.Expired or CompanionEventStatuses.Replied ? 1 : 0);
         command.Parameters.AddWithValue("$id", id);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
@@ -225,6 +225,11 @@ internal sealed class EventStore : IDisposable
                 );
                 CREATE INDEX IF NOT EXISTS ix_events_status_created ON events(status, created_at);
                 CREATE INDEX IF NOT EXISTS ix_events_type_handled ON events(type, handled_at);
+                CREATE TABLE IF NOT EXISTS proactive_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """;
             await command.ExecuteNonQueryAsync(cancellationToken);
             _initialized = true;
@@ -274,6 +279,32 @@ internal sealed class EventStore : IDisposable
 
     private static string FormatDate(DateTimeOffset value) => value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
     private static DateTimeOffset ParseDate(string value) => DateTimeOffset.Parse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+
+    /// <summary>Opaque state of the proactive engine (JSON), keyed by name.</summary>
+    public async Task<string?> GetStateAsync(string key, CancellationToken cancellationToken)
+    {
+        await EnsureInitializedAsync(cancellationToken);
+        await using SqliteConnection connection = await OpenConnectionAsync(cancellationToken);
+        await using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = "SELECT value FROM proactive_state WHERE key = $key;";
+        command.Parameters.AddWithValue("$key", key);
+        return (string?)await command.ExecuteScalarAsync(cancellationToken);
+    }
+
+    public async Task SetStateAsync(string key, string value, CancellationToken cancellationToken)
+    {
+        await EnsureInitializedAsync(cancellationToken);
+        await using SqliteConnection connection = await OpenConnectionAsync(cancellationToken);
+        await using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO proactive_state(key, value, updated_at) VALUES ($key, $value, $at)
+            ON CONFLICT(key) DO UPDATE SET value = $value, updated_at = $at;
+            """;
+        command.Parameters.AddWithValue("$key", key);
+        command.Parameters.AddWithValue("$value", value);
+        command.Parameters.AddWithValue("$at", FormatDate(DateTimeOffset.UtcNow));
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
 
     public void Dispose() => _initializationLock.Dispose();
 }

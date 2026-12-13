@@ -33,7 +33,8 @@ const CRAFTABLE_ITEMS = new Set([
   'stick', 'crafting_table', 'torch', 'chest', 'furnace',
   'wooden_pickaxe', 'stone_pickaxe', 'iron_pickaxe',
   'wooden_axe', 'stone_axe', 'iron_axe',
-  'wooden_sword', 'stone_sword', 'iron_sword', 'shield'
+  'wooden_sword', 'stone_sword', 'iron_sword', 'shield',
+  'wooden_shovel', 'stone_shovel', 'iron_shovel'
 ])
 const HOSTILE_MOBS = new Set([
   'zombie', 'husk', 'drowned', 'skeleton', 'stray', 'bogged', 'spider',
@@ -41,6 +42,10 @@ const HOSTILE_MOBS = new Set([
   'endermite', 'phantom', 'pillager', 'vindicator', 'evoker', 'vex',
   'ravager', 'guardian', 'elder_guardian', 'blaze', 'ghast', 'hoglin',
   'zoglin', 'piglin_brute', 'wither_skeleton', 'shulker'
+])
+const PLANNABLE_SKILLS = new Set([
+  'collect', 'craft', 'smelt', 'place_workstation', 'equip_best',
+  'attack_hostile', 'guard', 'set_auto_eat', 'set_self_defense', 'give_item'
 ])
 
 function normalizeConnectionOptions (input, profilesFolder) {
@@ -97,38 +102,38 @@ function normalizeFollowRange (value) {
   return range
 }
 
-function normalizeCollectRequest (input) {
+function normalizeCollectRequest (input, developerMode = false) {
   const source = input && typeof input === 'object' ? input : {}
-  const block = normalizeResourceName(source.block, COLLECTABLE_TARGETS, '这个方块不在安全采集白名单中。')
-  const count = boundedInteger(source.count, 1, 1, 32, '采集数量必须在 1–32 之间。')
-  const maxDistance = boundedInteger(source.maxDistance, 16, 4, 32, '采集距离必须在 4–32 格之间。')
+  const block = developerMode ? developerResourceName(source.block) : normalizeResourceName(source.block, COLLECTABLE_TARGETS, '这个方块不在安全采集白名单中。')
+  const count = boundedInteger(source.count, 1, 1, developerMode ? 128 : 32, `采集数量必须在 1–${developerMode ? 128 : 32} 之间。`)
+  const maxDistance = boundedInteger(source.maxDistance, developerMode ? 64 : 32, 4, developerMode ? 128 : 64, `采集距离必须在 4–${developerMode ? 128 : 64} 格之间。`)
   return { block, count, maxDistance }
 }
 
-function normalizeCraftRequest (input) {
+function normalizeCraftRequest (input, developerMode = false) {
   const source = input && typeof input === 'object' ? input : {}
-  const item = normalizeResourceName(source.item, CRAFTABLE_ITEMS, '这个物品不在安全合成白名单中。')
-  const count = boundedInteger(source.count, 1, 1, 16, '合成数量必须在 1–16 之间。')
-  return { item, count }
+  const item = developerMode ? developerResourceName(source.item) : normalizeResourceName(source.item, CRAFTABLE_ITEMS, '这个物品不在安全合成白名单中。')
+  const count = boundedInteger(source.count, 1, 1, developerMode ? 64 : 16, `合成数量必须在 1–${developerMode ? 64 : 16} 之间。`)
+  return { item, count, autoAcquire: normalizeBoolean(source.autoAcquire, false) }
 }
 
-function normalizeHostileRequest (input) {
+function normalizeHostileRequest (input, developerMode = false) {
   const source = input && typeof input === 'object' ? input : {}
   const mobText = source.mob === undefined || source.mob === null ? '' : String(source.mob).trim().toLowerCase()
-  if (mobText && (!RESOURCE_PATTERN.test(mobText) || !HOSTILE_MOBS.has(mobText))) {
+  if (mobText && (!RESOURCE_PATTERN.test(mobText) || (!developerMode && !HOSTILE_MOBS.has(mobText)))) {
     throw new Error('攻击目标必须是安全白名单中的敌对生物。')
   }
   return {
     mob: mobText,
-    radius: boundedInteger(source.radius, 12, 4, 16, '战斗搜索半径必须在 4–16 格之间。')
+    radius: boundedInteger(source.radius, developerMode ? 24 : 12, 4, developerMode ? 32 : 16, `战斗搜索半径必须在 4–${developerMode ? 32 : 16} 格之间。`)
   }
 }
 
-function normalizeGuardRequest (input) {
+function normalizeGuardRequest (input, developerMode = false) {
   const source = input && typeof input === 'object' ? input : {}
   return {
     player: normalizePlayerName(source.player),
-    radius: boundedInteger(source.radius, 12, 6, 16, '护卫半径必须在 6–16 格之间。')
+    radius: boundedInteger(source.radius, developerMode ? 24 : 12, 6, developerMode ? 32 : 16, `护卫半径必须在 6–${developerMode ? 32 : 16} 格之间。`)
   }
 }
 
@@ -140,10 +145,43 @@ function normalizeBoolean (value, fallback = true) {
   throw new Error('开关值必须是 true 或 false。')
 }
 
+function normalizeTaskPlan (input) {
+  const source = input && typeof input === 'object' ? input : {}
+  const rawGoal = source.goal && typeof source.goal === 'object' ? source.goal : {}
+  if (!Array.isArray(source.steps) || source.steps.length === 0 || source.steps.length > 12) {
+    throw new Error('任务计划必须包含 1–12 个白名单步骤。')
+  }
+  const goal = {
+    goalId: safeIdentifier(rawGoal.goalId, '', 80),
+    intent: safeIdentifier(rawGoal.intent, 'execute_plan', 80),
+    summary: safePlanText(rawGoal.summary, 'Minecraft 任务', 160),
+    requestedBy: safeIdentifier(rawGoal.requestedBy, '', 32)
+  }
+  const steps = source.steps.map((rawStep, index) => {
+    const step = rawStep && typeof rawStep === 'object' ? rawStep : {}
+    const skill = safeIdentifier(step.skill, '', 64)
+    if (!PLANNABLE_SKILLS.has(skill)) throw new Error(`计划步骤 ${index + 1} 不在安全技能白名单中。`)
+    if (skill === 'guard' && index !== source.steps.length - 1) throw new Error('持续护卫只能是计划的最后一步。')
+    const args = step.args && typeof step.args === 'object' && !Array.isArray(step.args) ? step.args : {}
+    return {
+      stepId: safeIdentifier(step.stepId, `step-${index + 1}`, 40),
+      skill,
+      args
+    }
+  })
+  return { goal, steps }
+}
+
 function normalizeResourceName (value, allowlist, errorMessage) {
   if (typeof value !== 'string') throw new Error(errorMessage)
   const name = value.trim().toLowerCase()
   if (!RESOURCE_PATTERN.test(name) || !allowlist.has(name)) throw new Error(errorMessage)
+  return name
+}
+
+function developerResourceName (value) {
+  const name = String(value || '').trim().toLowerCase()
+  if (!RESOURCE_PATTERN.test(name)) throw new Error('技术名称无效。')
   return name
 }
 
@@ -168,11 +206,25 @@ function integerValue (value, fallback) {
   return result
 }
 
+function safeIdentifier (value, fallback, maximumLength) {
+  if (value === undefined || value === null || value === '') return fallback
+  const result = String(value).trim()
+  if (!/^[A-Za-z0-9_-]+$/.test(result) || result.length > maximumLength) return fallback
+  return result
+}
+
+function safePlanText (value, fallback, maximumLength) {
+  if (value === undefined || value === null || value === '') return fallback
+  const result = String(value).replace(/[\0\r\n]+/g, ' ').trim()
+  return result ? result.slice(0, maximumLength) : fallback
+}
+
 module.exports = {
   COLLECTABLE_BLOCKS,
   COLLECTABLE_GROUPS,
   CRAFTABLE_ITEMS,
   HOSTILE_MOBS,
+  PLANNABLE_SKILLS,
   normalizeConnectionOptions,
   normalizeChatMessage,
   normalizePlayerName,
@@ -181,5 +233,6 @@ module.exports = {
   normalizeCraftRequest,
   normalizeHostileRequest,
   normalizeGuardRequest,
-  normalizeBoolean
+  normalizeBoolean,
+  normalizeTaskPlan
 }
