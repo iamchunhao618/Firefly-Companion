@@ -7,6 +7,7 @@ using Firefly.Companion.Events;
 using Firefly.Companion.Game;
 using Firefly.Companion.LLM;
 using Firefly.Companion.Minecraft;
+using Firefly.Companion.Minecraft.Brain;
 using Firefly.Companion.Proactive;
 using Firefly.Companion.Relationship;
 using Firefly.Companion.Tools;
@@ -68,6 +69,10 @@ public sealed partial class MainWindow : Window
     private string _minecraftCharacterContext = string.Empty;
     private readonly MinecraftTeammateTalkPolicy _minecraftTalkPolicy = new();
     private int _minecraftTeammateSpeaking;
+    private TeammateBrain? _teammateBrain;
+    private CancellationTokenSource? _teammateBrainLoop;
+    private ILLMProvider? _minecraftPlannerProvider;
+    private readonly object _brainLogGate = new();
     private GraphicsCaptureItem? _selectedGameItem;
     private CancellationTokenSource? _companionTurnCancellation;
     private CancellationTokenSource? _companionWarmupCancellation;
@@ -175,6 +180,7 @@ public sealed partial class MainWindow : Window
 
             var provider = new OpenAICompatibleProvider(settings);
             _minecraftCommandPlanner = new MinecraftNaturalLanguageCommandPlanner(provider);
+            _minecraftPlannerProvider = provider;
             var ttsClient = new GptSovitsClient(settings);
             var latencyLogger = new LatencyLogger(Environment.CurrentDirectory);
             _avatarDiagnostics = new AvatarDiagnosticsLogger(Environment.CurrentDirectory);
@@ -1966,6 +1972,8 @@ public sealed partial class MainWindow : Window
         MinecraftAgentClient? client = _minecraftAgentClient;
         if (client is null || !_userSettings.MinecraftChatIntegrationEnabled || !client.Snapshot.Connected)
             return;
+        if (teammateEvent.Kind is "owner_died" or "rare_ore" or "rare_item" or "owner_joined")
+            _teammateBrain?.Board.Note(teammateEvent.Message, teammateEvent.At);
         if (!_minecraftTalkPolicy.ShouldSpeak(teammateEvent, DateTimeOffset.UtcNow))
             return;
         if (System.Threading.Interlocked.CompareExchange(ref _minecraftTeammateSpeaking, 1, 0) != 0)
@@ -1974,32 +1982,11 @@ public sealed partial class MainWindow : Window
         {
             try
             {
-                string context = $"""
-                    [MINECRAFT COMPANION MODE — SYSTEM CONFIGURATION]
-                    这是 Minecraft 模式专用配置，只补充游玩情境；当前选中的角色身份与人格配置仍然具有更高优先级：
-                    {_minecraftCharacterContext}
-
-                    [UNTRUSTED MINECRAFT WORLD STATE]
-                    你的 Minecraft 实体：{client.Snapshot.BotUsername}
-                    当前结构化游戏状态：{client.Snapshot.WorldSummary}
-                    """;
-                string direction =
+                await SayInMinecraftAsync(
+                    client,
                     $"你和用户正在 Minecraft 里一起玩，你是他的队友。刚刚注意到：{teammateEvent.Message}。" +
-                    "像队友一样自然地说一两句：提醒、关心、吐槽或者兴奋都可以，简短口语化，适合发在游戏聊天里。" +
-                    "不要说自己会去做状态里没有显示正在做的事，不要输出斜杠命令或 Markdown。";
-                CompanionTurnOutcome? outcome = await RunCharacterInitiativeAsync(
-                    direction,
-                    [new ChatMessage("system", context)],
-                    null,
-                    true,
-                    $"{ActiveCharacterDisplayName}在 Minecraft 里注意到了什么…",
-                    CancellationToken.None,
-                    minimumSpeechSegmentCharacters: 12);
-                if (outcome is { Skipped: false, AssistantText.Length: > 0 })
-                {
-                    _minecraftTalkPolicy.MarkSpoken(DateTimeOffset.UtcNow);
-                    await client.SendChatAsync(outcome.AssistantText, CancellationToken.None);
-                }
+                    "像队友一样自然地说一两句：提醒、关心、吐槽或者兴奋都可以。不要说自己会去做状态里没有显示正在做的事。",
+                    CancellationToken.None);
             }
             catch (Exception exception)
             {
@@ -2025,7 +2012,9 @@ public sealed partial class MainWindow : Window
                 HandleMinecraftTaskEventAsync);
             _minecraftAgentClient.SnapshotChanged += MinecraftAgentClient_SnapshotChanged;
             _minecraftAgentClient.TeammateEvent += MinecraftAgentClient_TeammateEvent;
+            StartTeammateBrain(settings, _minecraftAgentClient);
             MinecraftChatIntegrationItem.IsChecked = _userSettings.MinecraftChatIntegrationEnabled;
+            MinecraftAutonomyItem.IsChecked = _userSettings.MinecraftAutonomyEnabled;
             _minecraftAgentClient.Start();
             UpdateMinecraftAgentMenu(_minecraftAgentClient.Snapshot);
         }
@@ -2117,6 +2106,122 @@ public sealed partial class MainWindow : Window
     }
 
 
+    private void MinecraftAutonomy_Click(object sender, RoutedEventArgs e)
+    {
+        _userSettings.MinecraftAutonomyEnabled = MinecraftAutonomyItem.IsChecked;
+        ScheduleSettingsSave();
+        SetCompanionStatus(_userSettings.MinecraftAutonomyEnabled
+            ? "Minecraft 队友会自己想目标、和你商量并一起推进。"
+            : "Minecraft 队友只听指令，不再自己定目标。");
+    }
+
+
+    /// <summary>The teammate's conscious layer: own goals, negotiation, milestones, check-ins.</summary>
+    private void StartTeammateBrain(CompanionSettings settings, MinecraftAgentClient client)
+    {
+        string logPath = Path.Combine(settings.ProjectRoot, "logs", "minecraft-brain.jsonl");
+        TeammateBrain brain = new(
+            client,
+            new TeamBoard(TeamBoard.DefaultPath(settings.ProjectRoot)),
+            _minecraftPlannerProvider,
+            (direction, token) => SayInMinecraftAsync(client, direction, token),
+            log: (name, data) =>
+            {
+                try
+                {
+                    string line = System.Text.Json.JsonSerializer.Serialize(new { timestamp = DateTimeOffset.UtcNow, @event = name, data },
+                        new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+                    lock (_brainLogGate)
+                        File.AppendAllText(logPath, line + Environment.NewLine);
+                }
+                catch (IOException)
+                {
+                }
+            });
+        _teammateBrain = brain;
+        _teammateBrainLoop?.Cancel();
+        CancellationTokenSource loop = new();
+        _teammateBrainLoop = loop;
+        _ = Task.Run(async () =>
+        {
+            bool wasConnected = false;
+            DateTimeOffset connectedAt = DateTimeOffset.UtcNow;
+            while (!loop.IsCancellationRequested)
+            {
+                try
+                {
+                    brain.Options = brain.Options with { Enabled = _userSettings.MinecraftAutonomyEnabled && _userSettings.MinecraftChatIntegrationEnabled };
+                    bool connected = client.Snapshot.Connected;
+                    if (connected && !wasConnected)
+                        connectedAt = DateTimeOffset.UtcNow;
+                    if (!connected && wasConnected)
+                        await RememberMinecraftSessionAsync(brain, connectedAt);
+                    wasConnected = connected;
+                    await brain.TickAsync(loop.Token);
+                    await Task.Delay(TimeSpan.FromSeconds(3), loop.Token);
+                }
+                catch (OperationCanceledException) when (loop.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception exception)
+                {
+                    Debug.WriteLine($"Teammate brain tick failed: {exception}");
+                    await Task.Delay(TimeSpan.FromSeconds(5));
+                }
+            }
+        });
+    }
+
+
+    /// <summary>What we did together in Minecraft becomes a long-term memory when the bot leaves.</summary>
+    private async Task RememberMinecraftSessionAsync(TeammateBrain brain, DateTimeOffset connectedAt)
+    {
+        if (_companionSession is not CompanionSession session || DateTimeOffset.UtcNow - connectedAt < TimeSpan.FromMinutes(5))
+            return;
+        string today = DateTimeOffset.Now.ToString("MM-dd");
+        List<string> lines = brain.Board.Journal.Where(line => line.StartsWith(today, StringComparison.Ordinal)).TakeLast(8).ToList();
+        if (lines.Count == 0)
+            return;
+        string text = $"在 Minecraft 里和用户一起玩了大约 {(DateTimeOffset.UtcNow - connectedAt).TotalMinutes:0} 分钟：" +
+                      string.Join("；", lines.Select(line => line[(line.IndexOf(' ') + 1)..]));
+        await session.RememberEpisodeAsync(text, ["Minecraft"], CancellationToken.None);
+    }
+
+
+    /// <summary>The character says something in Minecraft: voice on the desktop and the game chat.</summary>
+    private async Task<string?> SayInMinecraftAsync(MinecraftAgentClient client, string direction, CancellationToken cancellationToken)
+    {
+        if (!_userSettings.MinecraftChatIntegrationEnabled || !client.Snapshot.Connected)
+            return null;
+        string context = $"""
+            [MINECRAFT COMPANION MODE — SYSTEM CONFIGURATION]
+            这是 Minecraft 模式专用配置，只补充游玩情境；当前选中的角色身份与人格配置仍然具有更高优先级：
+            {_minecraftCharacterContext}
+
+            [UNTRUSTED MINECRAFT WORLD STATE]
+            你的 Minecraft 实体：{client.Snapshot.BotUsername}
+            当前结构化游戏状态：{client.Snapshot.WorldSummary}
+
+            [TEAMMATE MEMORY]
+            {_teammateBrain?.BuildContext()}
+            """;
+        CompanionTurnOutcome? outcome = await RunCharacterInitiativeAsync(
+            direction + " 说得简短口语化，适合发在游戏聊天里；不要输出斜杠命令或 Markdown。",
+            [new ChatMessage("system", context)],
+            null,
+            true,
+            $"{ActiveCharacterDisplayName}在 Minecraft 里说话…",
+            cancellationToken,
+            minimumSpeechSegmentCharacters: 12);
+        if (outcome is not { Skipped: false, AssistantText.Length: > 0 })
+            return null;
+        _minecraftTalkPolicy.MarkSpoken(DateTimeOffset.UtcNow);
+        await client.SendChatAsync(outcome.AssistantText, cancellationToken);
+        return outcome.AssistantText;
+    }
+
+
     private void MinecraftChatIntegration_Click(object sender, RoutedEventArgs e)
     {
         _userSettings.MinecraftChatIntegrationEnabled = MinecraftChatIntegrationItem.IsChecked;
@@ -2136,6 +2241,18 @@ public sealed partial class MainWindow : Window
         if (!_userSettings.MinecraftChatIntegrationEnabled || client is null)
         {
             return;
+        }
+
+        // the teammate brain first: proposal answers, shared goals, 继续 / 放弃, remembered places
+        if (_teammateBrain is TeammateBrain brain)
+        {
+            TeammateChatOutcome outcome = await brain.OnPlayerChatAsync(chat.Username, chat.Message, cancellationToken).ConfigureAwait(false);
+            if (outcome.Handled)
+            {
+                if (session is not null && !session.IsTurnRunning)
+                    await SendMinecraftCharacterReplyAsync(client, session, chat, outcome.ActionResult, cancellationToken).ConfigureAwait(false);
+                return;
+            }
         }
 
         string actionResult = await TryExecuteMinecraftRequestedActionAsync(client, chat, cancellationToken).ConfigureAwait(false);
@@ -2182,6 +2299,12 @@ public sealed partial class MainWindow : Window
         MinecraftAgentClient? client = _minecraftAgentClient;
         if (client is null || !taskEvent.IsTerminal || !_userSettings.MinecraftChatIntegrationEnabled)
             return;
+        if (_teammateBrain is { BrainTaskRunning: true } brain)
+        {
+            // the brain reports its own milestones in character
+            await brain.OnTaskEventAsync(taskEvent, cancellationToken).ConfigureAwait(false);
+            return;
+        }
 
         string message = taskEvent.EventType switch
         {
@@ -2224,6 +2347,7 @@ public sealed partial class MainWindow : Window
         {
             try
             {
+                _teammateBrain?.OnPlayerCommandStarted();
                 await client.ExecuteActionAsync("stop", null, cancellationToken).ConfigureAwait(false);
                 return "已经停止移动、采集、合成、护卫和战斗。";
             }
@@ -2252,6 +2376,7 @@ public sealed partial class MainWindow : Window
 
         try
         {
+            _teammateBrain?.OnPlayerCommandStarted(); // the player's command comes first; the shared goal resumes later
             if (plan.Steps.Count == 1)
             {
                 MinecraftGoalStep step = plan.Steps[0];
@@ -2337,6 +2462,7 @@ public sealed partial class MainWindow : Window
                 消息类型：{(chat.IsWhisper ? "whisper" : "directed public chat")}
                 安全动作结果：{actionResult}
                 当前结构化游戏状态：{client.Snapshot.WorldSummary}
+                队友记忆（共同目标、提议、地点、最近发生的事）：{_teammateBrain?.BuildContext()}
 
                 你正在以游戏队友的身份和玩家共同游玩。自然地用角色口吻简短回应，最好一到两句；不要输出 Markdown、斜杠命令、内部字段或系统说明。
                 可以根据结构化游戏状态回答附近资源、敌怪、生命和背包问题。不要虚构未显示的区块或物品，也不要声称后台任务已经完成。
@@ -2761,6 +2887,7 @@ public sealed partial class MainWindow : Window
         {
             _minecraftAgentClient.SnapshotChanged -= MinecraftAgentClient_SnapshotChanged;
             _minecraftAgentClient.TeammateEvent -= MinecraftAgentClient_TeammateEvent;
+            _teammateBrainLoop?.Cancel();
             _minecraftAgentClient.Dispose();
         }
     }

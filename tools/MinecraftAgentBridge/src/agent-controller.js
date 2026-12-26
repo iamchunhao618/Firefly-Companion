@@ -182,7 +182,7 @@ class MinecraftAgentController extends EventEmitter {
     return {
       schemaVersion: 2,
       developerMode: this._policy.developerMode,
-      runtimeVersion: 'v2-reactive-defense-20260905',
+      runtimeVersion: 'v3-teammate-20261214',
       stateRevision: this._stateRevision,
       status: this._status,
       connected: this._status === 'ready',
@@ -265,6 +265,7 @@ class MinecraftAgentController extends EventEmitter {
       isHostile: entity => isHostile(entity, this._policy)
     })
     this._teammate.enabled = this._teammateEnabled
+    if (this._bot) this._teammate.attach(this._bot)
     this._teammate.start()
   }
 

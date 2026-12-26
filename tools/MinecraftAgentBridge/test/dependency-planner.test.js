@@ -80,3 +80,19 @@ test('axe ingredients reserve planks before preparing sticks', () => {
   ])
   assert.equal(enough.some(step => step.skill === 'collect'), false)
 })
+
+test('dependency planner turns an iron chestplate into a full gather-smelt-craft chain', () => {
+  const bot = {
+    inventory: { items: () => [] },
+    registry: {
+      itemsByName: { raw_iron: { id: 1 } },
+      blocksByName: { crafting_table: { id: 58 }, furnace: { id: 61 } }
+    },
+    findBlock: () => null
+  }
+  const steps = expandDependencies(bot, [{ stepId: 'armor', skill: 'craft', args: { item: 'iron_chestplate', count: 1, autoAcquire: true } }])
+  assert.ok(steps.length <= 32, `${steps.length} steps`)
+  const iron = steps.filter(step => step.skill === 'collect' && step.args.block === 'any_iron_ore').reduce((sum, step) => sum + step.args.count, 0)
+  assert.ok(iron >= 8, `collects ${iron} iron ore for 8 ingots`)
+  assert.equal(steps.at(-1).args.item, 'iron_chestplate')
+})

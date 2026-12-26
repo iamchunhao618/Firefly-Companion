@@ -25,7 +25,12 @@ const RECIPES = new Map([
   ['wooden_shovel', recipe(1, [['#planks', 1], ['stick', 2]], true)],
   ['stone_shovel', recipe(1, [['cobblestone', 1], ['stick', 2]], true)],
   ['iron_shovel', recipe(1, [['iron_ingot', 1], ['stick', 2]], true)],
-  ['shield', recipe(1, [['#planks', 6], ['iron_ingot', 1]], true)]
+  ['shield', recipe(1, [['#planks', 6], ['iron_ingot', 1]], true)],
+  ['iron_helmet', recipe(1, [['iron_ingot', 5]], true)],
+  ['iron_chestplate', recipe(1, [['iron_ingot', 8]], true)],
+  ['iron_leggings', recipe(1, [['iron_ingot', 7]], true)],
+  ['iron_boots', recipe(1, [['iron_ingot', 4]], true)],
+  ['bucket', recipe(1, [['iron_ingot', 3]], true)]
 ])
 
 for (const planks of PLANKS) {

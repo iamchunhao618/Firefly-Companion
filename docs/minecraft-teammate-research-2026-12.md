@@ -15,6 +15,18 @@
 | **Project Sid / PIANO**（Altera，2024） | 多个并发模块（对话、目标、动作、社交感知）由「认知控制器」统一决策，保证说的和做的一致 | **对陪伴角色最关键**：说话与行动来自同一个意图，避免「嘴上说跟着你、身体在挖矿」 | 研究原型，规模大 |
 | **人机协作类工作**（2025–2026，如人类引导的动态规划、行动层并行规划-执行、按需向人求助） | 把 Agent 从听令者变成协作伙伴；规划与执行并行、可打断；遇到知识缺口时向人求助 | 共同目标、可打断的执行、在合适时机问玩家 | 多为实验平台 |
 
+### 2026-12-14 补充调研
+
+| 项目 | 做法 | 借鉴 |
+| --- | --- | --- |
+| **Project AIRI / airi-minecraft**（moeru-ai） | 四层：感知（把 Mineflayer 事件变成标准信号）→ 反射（进食、躲避等即时反应）→ 意识（LLM 规划模型 + 聊天模型）→ 行动；新版大脑改为事件队列 + 黑板（blackboard）+ OODA 循环。独立仓库 2025-02 已归档，代码并入主仓 `services/minecraft`，Mineflayer 版本正被 Fabric Mod 取代 | 分层与黑板：本项目的「团队看板」就是黑板，大脑每 3 秒走一遍「观察 → 判断 → 决定 → 行动」 |
+| **mc-agents**（jblemee） | LLM 写只调用封装工具（`tools.mine()`、`tools.craft()`…）的 JS，通过 inbox / outbox 文件和常驻机器人进程交接；生存反射由常驻 Node 进程负责 | 「模型只调工具、不碰底层」：本项目更进一步，模型只产出 JSON 里程碑，由白名单类型技能执行，不执行任何生成的代码 |
+| **Jev**（TypeSafe AI，2026） | 决策模型，只决定「现在做哪个动作」；配合推理模型（Astra）负责策略；Mineflayer 执行，读取结构化游戏数据。评测指出单独使用时长期规划差、会循环 | 快慢分工：策略（目标、里程碑）低频交给 DeepSeek；「现在做什么」由本地规则和依赖规划器即时决定 |
+
+结论不变并得到加强：**LLM 只做低频的目标与沟通，执行层是可验证的确定性技能**，这也是长期运行稳定的前提。
+
+参考：[AIRI Minecraft 集成](https://mintlify.com/moeru-ai/airi/integrations/minecraft)、[airi-minecraft](https://github.com/moeru-ai/airi-minecraft)、[AIRI v0.8.5-beta.3 说明](https://newreleases.io/project/github/moeru-ai/airi/release/v0.8.5-beta.3)、[mc-agents](https://github.com/jblemee/mc-agents)、[Jev 的 Minecraft 演示（ASCII.jp）](https://ascii.jp/en/elem/000/004/436/4436545/)、[Jev 实测（MindStudio）](https://www.mindstudio.ai/blog/jev-computer-use-minecraft-robotics-demos)
+
 参考：[Mindcraft 说明](https://sites.uci.edu/kolbynottingham/2024/10/30/mindcraft)、[MINDcraft 协作基准](https://arxiv.org/abs/2504.17950)、[Parallelized Planning-Acting](https://arxiv.org/abs/2503.03505)、[ODYSSEY（IJCAI 2025）](https://www.ijcai.org/proceedings/2025/0022.pdf)、[Requesting Expert Reasoning](https://arxiv.org/abs/2602.22546)，以及 Voyager、JARVIS-1、Project Sid 的公开论文。
 
 ## 2. 本项目现状（V2，2026-09）
@@ -42,7 +54,23 @@
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
 | T1 队友存在感 | Bridge 新增 `teammate.js`：空闲时跟在玩家附近、捡起附近掉落物、偶尔看向玩家；队友事件检测（玩家受伤 / 低血量 / 死亡、怪物靠近玩家、天黑天亮、发现稀有矿、玩家走远、自己低血量），带冷却，写入快照；桌面端用角色主动开口（语音 + 游戏内聊天）回应这些事件 | 本阶段实现 |
-| T2 共同目标 | 持久化的团队目标（如「做一套铁装备」「建个小屋」），由依赖规划拆成子任务；空闲时推进不需要玩家参与的子任务，并主动汇报和询问 | 下一阶段 |
-| T3 世界记忆与技能复用 | 床、箱子、矿洞等地点写入记忆 v4；成功的多步计划参数化后复用 | 下一阶段 |
+| T2 共同目标与自主游玩 | 团队看板、自己提出目标并商量、里程碑执行与汇报、让位与恢复、玩家口头设定目标 | ✅ 已实现（2026-12-14） |
+| T3 世界记忆与技能复用 | 「这里是家」记住地点；完成的目标进入计划库并在提议时复用；断开时写入长期记忆 | ✅ 第一版（导航到地点、箱子管理未做） |
+
+## 5. 当前实现（2026-12-14）
+
+```text
+感知（Bridge）  bot 事件 + 快照：受伤动画、死亡消息、玩家进出、拾取、昼夜、天气、附近敌怪 / 稀有矿
+反射（Bridge）  自卫、自动进食、空闲跟随 / 捡物 / 看向玩家（不经过 LLM）
+意识（桌面端）  TeammateBrain：团队看板（目标、里程碑、地点、学到的计划、日志）上的 OODA 循环
+                · 空闲 1 分钟 → DeepSeek 根据背包与处境想一个目标 → 用角色口吻提议并等回答
+                · 同意 / 一分钟没回 → 开始；拒绝 → 20 分钟内不再提
+                · 逐个里程碑执行，完成就汇报，失败重试一次，再失败暂停并求助
+                · 玩家的指令永远优先，做完 30 秒后自动接着做
+                · 「我们一起做…」变成玩家提出的共同目标；「这里是家」记住坐标；「继续 / 放弃」
+                · 安静一阵会随口聊一句；队友事件按优先级限频说出来
+行动（Bridge）  白名单类型技能；craft 自动补材料（砍树 → 工作台 → 镐 → 挖铁 → 熔炉 → 烧铁锭 → 合成）
+记忆            完成的目标写入计划库，下次提议时作为例子；断开时当天的经历写入长期记忆 v4
+```
 
 T1 的安全边界：自主行为只用已有的安全动作（跟随、注视、拾取掉落物），不挖方块、不攻击玩家、不放置方块；玩家任何新指令或急停优先；可以随时关闭。

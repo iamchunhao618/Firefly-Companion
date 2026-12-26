@@ -115,6 +115,9 @@
                         <ToggleMenuFlyoutItem x:Name="MinecraftChatIntegrationItem"
                                               Click="MinecraftChatIntegration_Click"
                                               Text="响应游戏内定向聊天" />
+                        <ToggleMenuFlyoutItem x:Name="MinecraftAutonomyItem"
+                                              Click="MinecraftAutonomy_Click"
+                                              Text="自主游玩（自己定目标、和我商量）" />
                         <MenuFlyoutSeparator />
                         <MenuFlyoutItem x:Name="MinecraftAgentStatusItem"
                                         IsEnabled="False"

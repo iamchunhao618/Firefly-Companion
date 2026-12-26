@@ -34,9 +34,25 @@ if ($Port -lt 1024 -or $Port -gt 65535) {
 }
 
 if (Test-BridgeReady) {
-    Start-Process $controlUrl
-    Write-Host "Minecraft AI teammate bridge is already running. The control page is open."
-    exit 0
+    # A bridge started before the last code update keeps running the old code; restart it.
+    $currentVersion = (& node (Join-Path $bridgeRoot "src\code-version.js")).Trim()
+    $runningVersion = ""
+    try { $runningVersion = [string](Invoke-RestMethod -Uri $healthUrl -TimeoutSec 2).codeVersion } catch {}
+    if ($runningVersion -eq $currentVersion) {
+        Start-Process $controlUrl
+        Write-Host "Minecraft AI teammate bridge is already running. The control page is open."
+        exit 0
+    }
+    Write-Host "Running bridge is outdated (running '$runningVersion', on disk '$currentVersion'); restarting it."
+    $controlFile = Join-Path $runtimeRoot "control.json"
+    try {
+        $control = Get-Content -LiteralPath $controlFile -Raw | ConvertFrom-Json
+        Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$Port/api/shutdown" -Headers @{ "x-bridge-token" = $control.token } -TimeoutSec 5 | Out-Null
+    } catch {
+        if ($control -and $control.processId) { Stop-Process -Id $control.processId -Force -ErrorAction SilentlyContinue }
+    }
+    for ($i = 0; $i -lt 20 -and (Test-BridgeReady); $i++) { Start-Sleep -Milliseconds 250 }
+    if ((Test-BridgeReady) -and $control -and $control.processId) { Stop-Process -Id $control.processId -Force -ErrorAction SilentlyContinue }
 }
 
 New-Item -ItemType Directory -Force -Path $runtimeRoot, $logsRoot | Out-Null

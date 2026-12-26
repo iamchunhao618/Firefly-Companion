@@ -138,3 +138,39 @@ test('teammate records danger near the player as a high-priority event', () => {
   assert.ok(event, 'a zombie next to the player is noticed even while a task runs')
   assert.equal(event.data.priority, 'high')
 })
+
+test('live signals: the player getting hurt or dying, joining, and rare pickups are noticed', () => {
+  const { EventEmitter } = require('node:events')
+  const world = fakeWorld({ ownerAt: new Vec3(2, 64, 1) })
+  const emitter = new EventEmitter()
+  Object.assign(emitter, world.bot)
+  const records = []
+  let now = 1000
+  const teammate = new TeammateBehavior({
+    getBot: () => emitter,
+    isBusy: () => true,
+    record: (type, message, data) => records.push({ type, message, data }),
+    GoalFollow,
+    GoalNear,
+    isHostile: () => false,
+    now: () => now
+  })
+  teammate.attach(emitter)
+  const owner = world.ownerEntity
+  owner.type = 'player'
+  emitter.emit('entityHurt', owner)
+  emitter.emit('entityHurt', owner)
+  assert.equal(records.filter(item => item.data.kind === 'owner_hurt').length, 1, 'a second hit right after is not repeated')
+  now += 60000
+  emitter.emit('messagestr', 'Alex was slain by Zombie', 'system')
+  emitter.emit('messagestr', 'Bob was slain by Zombie', 'system')
+  assert.equal(records.filter(item => item.data.kind === 'owner_died').length, 1, 'only the teammate\'s player counts')
+  emitter.emit('playerJoined', { username: 'Alex' })
+  assert.ok(records.some(item => item.data.kind === 'owner_joined'))
+  emitter.emit('playerCollect', emitter.entity, { getDroppedItem: () => ({ name: 'diamond' }) })
+  emitter.emit('playerCollect', emitter.entity, { getDroppedItem: () => ({ name: 'dirt' }) })
+  assert.deepEqual(records.filter(item => item.data.kind === 'rare_item').map(item => item.data.item), ['diamond'])
+  teammate.detach()
+  emitter.emit('entityHurt', owner)
+  assert.equal(emitter.listenerCount('entityHurt'), 0, 'detach removes every listener')
+})

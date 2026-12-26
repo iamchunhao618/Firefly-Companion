@@ -35,6 +35,8 @@ internal sealed record MinecraftAgentTaskEvent(
     public bool IsTerminal => EventType is "task_completed" or "task_failed" or "task_cancelled";
 }
 
+internal sealed record MinecraftPlayerSighting(string Username, double? Distance, double? X, double? Y, double? Z);
+
 internal sealed record MinecraftAgentBridgeSnapshot(
     bool BridgeRunning,
     bool Connected,
@@ -45,6 +47,15 @@ internal sealed record MinecraftAgentBridgeSnapshot(
     string LastError)
 {
     public bool DeveloperMode { get; init; }
+
+    /// <summary>A task (player's or the teammate brain's) is running on the bot.</summary>
+    public bool Busy { get; init; }
+    public string CurrentTask { get; init; } = string.Empty;
+    public IReadOnlyDictionary<string, int> Inventory { get; init; } = new Dictionary<string, int>();
+    /// <summary>The player the teammate is with (nearest or configured).</summary>
+    public string Owner { get; init; } = string.Empty;
+    public IReadOnlyList<MinecraftPlayerSighting> Players { get; init; } = [];
+    public string CodeVersion { get; init; } = string.Empty;
 
     public static MinecraftAgentBridgeSnapshot Stopped { get; } =
         new(false, false, "bridge_not_running", string.Empty, "http://127.0.0.1:31877/", string.Empty, string.Empty);
@@ -78,7 +89,7 @@ internal sealed class MinecraftTeammateTalkPolicy
     public void MarkSpoken(DateTimeOffset at) => _lastSpokenAt = at;
 }
 
-internal sealed class MinecraftAgentClient : IDisposable
+internal sealed class MinecraftAgentClient : IDisposable, Brain.ITeammateWorld
 {
     private readonly string _controlFilePath;
     private readonly string[] _characterAliases;
@@ -262,9 +273,42 @@ internal sealed class MinecraftAgentClient : IDisposable
             : string.Empty;
         string worldSummary = BuildWorldSummary(state);
 
+        Dictionary<string, int> inventory = new(StringComparer.Ordinal);
+        if (state.TryGetProperty("inventory", out JsonElement inventoryList) && inventoryList.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement item in inventoryList.EnumerateArray())
+            {
+                string name = ReadString(item, "technicalName");
+                if (name.Length > 0 && item.TryGetProperty("count", out JsonElement count) && count.TryGetInt32(out int amount))
+                    inventory[name] = inventory.GetValueOrDefault(name) + amount;
+            }
+        }
+        List<MinecraftPlayerSighting> players = [];
+        if (state.TryGetProperty("nearbyPlayers", out JsonElement playerList) && playerList.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement player in playerList.EnumerateArray())
+            {
+                JsonElement position = player.TryGetProperty("position", out JsonElement p) && p.ValueKind == JsonValueKind.Object ? p : default;
+                players.Add(new MinecraftPlayerSighting(
+                    ReadString(player, "username"),
+                    ReadNullableDouble(player, "distance"),
+                    position.ValueKind == JsonValueKind.Object ? ReadNullableDouble(position, "x") : null,
+                    position.ValueKind == JsonValueKind.Object ? ReadNullableDouble(position, "y") : null,
+                    position.ValueKind == JsonValueKind.Object ? ReadNullableDouble(position, "z") : null));
+            }
+        }
+        bool busy = state.TryGetProperty("currentAction", out JsonElement currentAction) && currentAction.ValueKind == JsonValueKind.Object;
+        string owner = state.TryGetProperty("teammate", out JsonElement teammate) && teammate.ValueKind == JsonValueKind.Object
+            ? ReadString(teammate, "owner")
+            : string.Empty;
         Publish(new MinecraftAgentBridgeSnapshot(true, connected, status, botUsername, control.BaseUrl, worldSummary, lastError)
         {
             DeveloperMode = ReadBoolean(state, "developerMode"),
+            Busy = busy,
+            CurrentTask = busy ? $"{ReadString(currentAction, "type")} {ReadString(currentAction, "phase")}".Trim() : string.Empty,
+            Inventory = inventory,
+            Owner = owner.Length > 0 ? owner : players.Where(item => item.Distance is not null).OrderBy(item => item.Distance).Select(item => item.Username).FirstOrDefault() ?? string.Empty,
+            Players = players,
         });
         JsonElement events = state.TryGetProperty("events", out JsonElement eventList) ? eventList : default;
         long newestEventId = events.ValueKind == JsonValueKind.Array
@@ -490,6 +534,11 @@ internal sealed class MinecraftAgentClient : IDisposable
         "流萤" => ["流萤", "Firefly", "Firefly_AI"],
         _ => [displayName],
     };
+
+    private static double? ReadNullableDouble(JsonElement element, string property) =>
+        element.TryGetProperty(property, out JsonElement value) && value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out double number)
+            ? number
+            : null;
 
     private static string BuildWorldSummary(JsonElement state)
     {

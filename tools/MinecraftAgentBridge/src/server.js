@@ -16,10 +16,14 @@ const host = '127.0.0.1'
 const port = parsePort(process.env.MINECRAFT_AGENT_BRIDGE_PORT || '31877')
 const toolRoot = path.resolve(__dirname, '..')
 const projectRoot = path.resolve(toolRoot, '..', '..')
-const runtimeRoot = path.join(projectRoot, '.runtime', 'minecraft-agent-bridge')
+// tests run a separate bridge with its own control file so a running desktop app never sees it
+const runtimeRoot = process.env.MINECRAFT_AGENT_BRIDGE_RUNTIME || path.join(projectRoot, '.runtime', 'minecraft-agent-bridge')
 const profilesFolder = path.join(runtimeRoot, 'profiles')
 const controlFilePath = path.join(runtimeRoot, 'control.json')
 const token = crypto.randomBytes(32).toString('base64url')
+// Fingerprint of the bridge source on disk at start-up. The launcher compares it with the
+// current files and restarts a bridge that is still running older code.
+const CODE_VERSION = require('./code-version').computeCodeVersion()
 fs.mkdirSync(profilesFolder, { recursive: true })
 const skinManager = new LocalSkinManager({ runtimeRoot })
 
@@ -52,7 +56,7 @@ const server = http.createServer(async (request, response) => {
   try {
     const url = new URL(request.url, `http://${host}:${port}`)
     if (request.method === 'GET' && url.pathname === '/health') {
-      return sendJson(response, 200, { ok: true, service: 'firefly-minecraft-agent-bridge' })
+      return sendJson(response, 200, { ok: true, service: 'firefly-minecraft-agent-bridge', codeVersion: CODE_VERSION })
     }
     if (request.method === 'GET' && url.pathname === '/') {
       const template = fs.readFileSync(path.join(toolRoot, 'public', 'index.html'), 'utf8')

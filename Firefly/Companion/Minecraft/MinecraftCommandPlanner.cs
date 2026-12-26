@@ -58,8 +58,15 @@ internal sealed class MinecraftNaturalLanguageCommandPlanner(ILLMProvider provid
         "wooden_pickaxe", "stone_pickaxe", "iron_pickaxe",
         "wooden_axe", "stone_axe", "iron_axe",
         "wooden_sword", "stone_sword", "iron_sword", "shield",
-        "wooden_shovel", "stone_shovel", "iron_shovel"
+        "wooden_shovel", "stone_shovel", "iron_shovel",
+        "iron_helmet", "iron_chestplate", "iron_leggings", "iron_boots", "bucket"
     };
+
+    /// <summary>Items the planner and the teammate brain may craft (bridge validates again).</summary>
+    internal static IReadOnlySet<string> AllowedCraftItems => CraftItems;
+
+    /// <summary>Resources the planner and the teammate brain may collect.</summary>
+    internal static IReadOnlySet<string> AllowedResources => Resources;
 
     public Task<MinecraftGoalPlan?> TryPlanAsync(string userMessage, CancellationToken cancellationToken) =>
         TryPlanAsync(userMessage, string.Empty, string.Empty, cancellationToken);

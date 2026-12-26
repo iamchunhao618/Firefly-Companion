@@ -34,6 +34,7 @@ const CRAFTABLE_ITEMS = new Set([
   'wooden_pickaxe', 'stone_pickaxe', 'iron_pickaxe',
   'wooden_axe', 'stone_axe', 'iron_axe',
   'wooden_sword', 'stone_sword', 'iron_sword', 'shield',
+  'iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots', 'bucket',
   'wooden_shovel', 'stone_shovel', 'iron_shovel'
 ])
 const HOSTILE_MOBS = new Set([

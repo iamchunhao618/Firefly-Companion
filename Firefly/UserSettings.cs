@@ -107,6 +107,9 @@ internal sealed class UserSettings
 
     public bool MinecraftChatIntegrationEnabled { get; set; } = true;
 
+    /// <summary>The Minecraft teammate thinks of goals itself, proposes them and works on them.</summary>
+    public bool MinecraftAutonomyEnabled { get; set; } = true;
+
     public int? PetWindowX { get; set; }
 
     public int? PetWindowY { get; set; }

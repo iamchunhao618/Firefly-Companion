@@ -22,8 +22,15 @@ const EVENT_RULES = {
   daybreak: { cooldownMs: 600000, priority: 'normal' },
   rare_ore: { cooldownMs: 300000, priority: 'normal' },
   owner_far: { cooldownMs: 120000, priority: 'normal' },
-  rain_start: { cooldownMs: 600000, priority: 'low' }
+  rain_start: { cooldownMs: 600000, priority: 'low' },
+  owner_joined: { cooldownMs: 600000, priority: 'normal' },
+  bot_hurt: { cooldownMs: 45000, priority: 'low' },
+  rare_item: { cooldownMs: 120000, priority: 'normal' }
 }
+
+const RARE_ITEMS = new Set(['diamond', 'emerald', 'ancient_debris', 'netherite_scrap', 'golden_apple', 'enchanted_golden_apple', 'ender_pearl'])
+// English death messages as Mineflayer renders them ("Alex was slain by Zombie", "Alex fell from a high place")
+const DEATH_PATTERN = /^(\S+) (was |died|drowned|fell |blew up|burned|went up in flames|went off with a bang|hit the ground|walked into|starved|suffocated|tried to swim|froze|experienced kinetic|discovered the floor|didn't want to live|withered away|left the confines)/
 
 /**
  * Compares two observations and returns teammate events. Pure: `state.lastFired` is the only
@@ -33,15 +40,21 @@ const EVENT_RULES = {
  * @param {number} nowMs
  * @param {{lastFired: Map<string, number>, seenOres: Map<string, number>}} state
  */
+/** Cooldown-checked event builder shared by the polled detector and the live bot listeners. */
+function makeEvent (state, nowMs, kind, message, detail = {}) {
+  const rule = EVENT_RULES[kind]
+  const key = detail.key ? `${kind}:${detail.key}` : kind
+  const last = state.lastFired.get(key)
+  if (last !== undefined && nowMs - last < rule.cooldownMs) return null
+  state.lastFired.set(key, nowMs)
+  return { kind, priority: rule.priority, message, detail }
+}
+
 function detectTeammateEvents (prev, curr, nowMs, state) {
   const events = []
   const fire = (kind, message, detail = {}) => {
-    const rule = EVENT_RULES[kind]
-    const key = detail.key ? `${kind}:${detail.key}` : kind
-    const last = state.lastFired.get(key)
-    if (last !== undefined && nowMs - last < rule.cooldownMs) return
-    state.lastFired.set(key, nowMs)
-    events.push({ kind, priority: rule.priority, message, detail })
+    const event = makeEvent(state, nowMs, kind, message, detail)
+    if (event) events.push(event)
   }
   if (!curr) return events
   const owner = curr.ownerName || '玩家'
@@ -155,7 +168,62 @@ class TeammateBehavior {
     if (this._timer.unref) this._timer.unref()
   }
 
+  /**
+   * Live signals the server pushes: hurt animations (other players' health is often not
+   * visible to a bot), death chat messages, players joining and items the bot picks up.
+   */
+  attach (bot) {
+    this.detach()
+    const emit = (kind, message, detail = {}) => {
+      const event = makeEvent(this._state, this._now(), kind, message, detail)
+      if (event) this._record('teammate', event.message, { kind: event.kind, priority: event.priority, ...event.detail })
+    }
+    const onHurt = entity => {
+      if (!entity) return
+      if (entity === bot.entity) {
+        emit('bot_hurt', '你自己挨了一下')
+        return
+      }
+      if (entity.type === 'player' && entity.username && entity.username === this._ownerName(bot)) {
+        emit('owner_hurt', `${entity.username} 刚刚受伤了`)
+      }
+    }
+    const onMessage = (text, position) => {
+      if (position === 'game_info') return
+      const match = DEATH_PATTERN.exec(String(text || ''))
+      if (match && match[1] === this._ownerName(bot)) emit('owner_died', `${match[1]} 死掉了（${String(text).slice(0, 80)}）`)
+    }
+    const onJoined = player => {
+      if (player?.username && player.username !== bot.username) emit('owner_joined', `${player.username} 进入了游戏`, { key: player.username })
+    }
+    const onCollect = (collector, collected) => {
+      if (collector !== bot.entity) return
+      const item = typeof collected?.getDroppedItem === 'function' ? collected.getDroppedItem() : null
+      if (item?.name && RARE_ITEMS.has(item.name)) emit('rare_item', `你捡到了 ${item.name}`, { key: item.name, item: item.name })
+    }
+    bot.on('entityHurt', onHurt)
+    bot.on('messagestr', onMessage)
+    bot.on('playerJoined', onJoined)
+    bot.on('playerCollect', onCollect)
+    this._detachListeners = () => {
+      bot.removeListener('entityHurt', onHurt)
+      bot.removeListener('messagestr', onMessage)
+      bot.removeListener('playerJoined', onJoined)
+      bot.removeListener('playerCollect', onCollect)
+    }
+  }
+
+  detach () {
+    if (this._detachListeners) this._detachListeners()
+    this._detachListeners = null
+  }
+
+  _ownerName (bot) {
+    return this.owner || this._resolveOwner(bot)?.username || null
+  }
+
   stop () {
+    this.detach()
     if (this._timer) clearInterval(this._timer)
     this._timer = null
     this._following = false
@@ -265,4 +333,4 @@ function round (value) {
   return Math.round(value * 10) / 10
 }
 
-module.exports = { TeammateBehavior, detectTeammateEvents, observe, EVENT_RULES }
+module.exports = { TeammateBehavior, detectTeammateEvents, observe, EVENT_RULES, DEATH_PATTERN }
